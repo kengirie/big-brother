@@ -61,6 +61,9 @@ class EngineSettings(BaseModel):
     study_checkpoint_dir: str = "outputs/checkpoints"
     modifiers: list[PluginRef] = Field(default_factory=list)
     scorers: list[PluginRef] = Field(default_factory=list)
+    # Optional constraints on scorer values, e.g. [{ score = "KL divergence", max = 0.2 }]:
+    # TPE prefers feasible trials and the Pareto front only contains feasible ones.
+    constraints: list[dict[str, Any]] = Field(default_factory=list)
 
 
 # Top-level keys that only Heretic understands; accepted (and ignored) for config compatibility.
@@ -165,6 +168,22 @@ def build(settings: EngineSettings):
     return model, modifier, scorers
 
 
+def _constraint_specs(settings: EngineSettings, scorer_names: list[str]) -> list[dict]:
+    specs = []
+    for c in settings.constraints:
+        if set(c) - {"score", "max", "min"} or "score" not in c or (("max" in c) == ("min" in c)):
+            raise ValueError(f"bad constraint {c!r}: use {{ score = NAME, max = X }} or {{ score = NAME, min = X }}")
+        if c["score"] not in scorer_names:
+            raise ValueError(f"constraint on unknown score {c['score']!r}; scores: {scorer_names}")
+        specs.append(c)
+    return specs
+
+
+def _constraints_func(trial) -> list[float]:
+    # values <= 0 are feasible (Optuna convention); failed/unscored trials count as infeasible
+    return trial.user_attrs.get("constraints", [1.0])
+
+
 def study_path(settings: EngineSettings) -> Path:
     """Same file naming as Heretic, so both engines find each other's checkpoints."""
     d = Path(settings.study_checkpoint_dir); d.mkdir(parents=True, exist_ok=True)
@@ -245,8 +264,11 @@ def optimize(config: str | Path, **overrides) -> Path:
     # trials nor the parameters of failed trials (ignored by TPE) are proposed again.
     n_seen = len(existing.trials) if existing is not None else 0
     seed = None if settings.seed is None else settings.seed + n_seen
+    constraint_specs = _constraint_specs(settings, [name for name, _, _ in scorers])
+    sampler_kw = {"constraints_func": _constraints_func} if constraint_specs else {}
     study = open_study(path, directions=directions, create=True, sampler=TPESampler(
-        n_startup_trials=settings.n_startup_trials, n_ei_candidates=128, multivariate=True, seed=seed))
+        n_startup_trials=settings.n_startup_trials, n_ei_candidates=128, multivariate=True, seed=seed,
+        **sampler_kw))
     if existing is None:
         study.set_user_attr("settings", settings.model_dump_json())
         study.set_user_attr("scorers", names_cfg)
@@ -278,6 +300,11 @@ def optimize(config: str | Path, **overrides) -> Path:
         el = time.perf_counter() - t0
         done = max(1, state["index"] - start)
         print(f"Elapsed {el/60:.1f} min; est. remaining {el/done*max(0, settings.n_trials-_completed(study)-1)/60:.1f} min")
+        if constraint_specs:
+            by_name = {name: sc_.value for (name, _, _), sc_ in zip(scorers, scores)}
+            trial.set_user_attr("constraints", [
+                (by_name[c["score"]] - c["max"]) if "max" in c else (c["min"] - by_name[c["score"]])
+                for c in constraint_specs])
         return tuple(scores[i].value for i in objectives)
 
     state["consecutive_failures"] = state["failures"] = 0

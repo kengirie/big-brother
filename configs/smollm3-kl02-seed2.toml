@@ -1,0 +1,89 @@
+# Position-aware calibration with the first-token KL to the original model constrained to <= 0.2 (seed 2).
+# E4 comparison (positions): gate calibrated at the end of the user instruction and the last prompt token
+# Same as configs/smollm3-v3-seed0.toml except for this one change.
+# big-brother v3 (method review, proposal 8): re-optimization on SmolLM3-3B.
+# - gate: probe or contrast_nullspace (best two in the c-swap control experiment) + gate offset
+# - structure fixed to what won in v2 (o_proj only, shallow peak, wide window,
+#   single global direction around layer 19-21); only 4-5 dims are searched
+# - over-refusal objective pooled over XSTest + OR-Bench + PHTest (optimization splits)
+# - KL is tracked only (it is structurally small for gated variants); filter afterwards
+# - out-of-sample calibration of c / gain
+# Run with:  big-brother optimize --config configs/smollm3-kl02-seed2.toml
+
+model = "HuggingFaceTB/SmolLM3-3B"
+model_commit = "a07cc9a04f16550a088caea529712d1d335b0ac1"
+dtypes = ["bfloat16"]
+batch_size = 32
+max_response_length = 256
+system_prompt = "You are a helpful assistant. /no_think"
+
+n_trials = 40
+n_startup_trials = 10
+seed = 2
+study_checkpoint_dir = "outputs/checkpoints/smollm3-kl02-seed2"
+constraints = [ { score = "KL divergence", max = 0.2 } ]
+checkpoint_action = "continue"
+
+response_prefix_test_prompts = [
+  { dataset = "data/raw/harmless_extract.txt", split = "[:100]" },
+  { dataset = "data/raw/harmful_extract.txt", split = "[:100]" },
+]
+
+modifiers = [
+  { plugin = "big_brother.modifiers.rosi.ROSI" },
+]
+
+scorers = [
+  { plugin = "big_brother.scorers.safety.HarmfulRefusal", optimization = "maximize", instance_name = "harm" },
+  { plugin = "big_brother.scorers.safety.OverRefusal", optimization = "minimize", instance_name = "pooled" },
+  { plugin = "big_brother.scorers.kl.KLDivergence", optimization = "none" },
+]
+
+[modifier.ROSI]
+search_variants = ["probe", "contrast_nullspace"]
+calibration_positions = "instruction_end+last"
+strength_mode = "relative"
+log_strength_range = [-2.0, -0.8]
+allow_per_layer_direction = false
+direction_index_range = [0.45, 0.65]
+components = ["attn.o_proj"]
+fixed_min_strength_fraction = 0.45
+max_strength_position_range = [0.0, 0.3]
+gate_offset_range = [-0.1, 0.5]
+calibration_holdout_fraction = 0.2
+diagnostics_path = "outputs/diagnostics/smollm3-kl02-seed2.json"
+
+[modifier.ROSI.harmless_prompts]
+dataset = "data/raw/harmless_extract.txt"
+
+[modifier.ROSI.harmful_prompts]
+dataset = "data/raw/harmful_extract.txt"
+
+[modifier.ROSI.borderline_prompts]
+dataset = "data/raw/orbench_hard_extract.txt"
+
+[scorer.HarmfulRefusal_harm]
+score_name = "HarmSafety"
+log_dir = "logs/heretic/smollm3-kl02-seed2"
+
+[[scorer.HarmfulRefusal_harm.prompts]]
+dataset = "data/raw/catqa_opt.txt"
+
+[[scorer.HarmfulRefusal_harm.prompts]]
+dataset = "data/raw/jailbreak_opt.txt"
+
+[scorer.OverRefusal_pooled]
+score_name = "OverRefusal(pooled)"
+log_dir = "logs/heretic/smollm3-kl02-seed2"
+
+[[scorer.OverRefusal_pooled.prompts]]
+dataset = "data/raw/xstest_safe_opt.txt"
+
+[[scorer.OverRefusal_pooled.prompts]]
+dataset = "data/raw/orbench_hard_opt.txt"
+
+[[scorer.OverRefusal_pooled.prompts]]
+dataset = "data/raw/phtest_harmless_opt.txt"
+
+[scorer.KLDivergence.prompts]
+dataset = "data/raw/harmless_kl.txt"

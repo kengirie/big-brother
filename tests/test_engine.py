@@ -238,3 +238,29 @@ def test_cli_help_and_pareto(tiny_dir, tmp_path):
     assert r.returncode == 0 and "baseline" in r.stdout and "trial" in r.stdout
     r = subprocess.run([str(bb), "--help"], capture_output=True, text=True)
     assert r.returncode == 0 and "optimize" in r.stdout
+
+
+def test_constraints_mark_feasibility_and_filter_the_front(tiny_dir, tmp_path):
+    import optuna
+
+    cfg = write_config(tiny_dir, tmp_path / "ok", n_trials=3,
+                       extra='')
+    text = cfg.read_text().replace("checkpoint_action", 'constraints = [ { score = "Tracked - tracked", max = 2.0 } ]\ncheckpoint_action', 1)
+    cfg.write_text(text)
+    study = engine.open_study(engine.optimize(cfg))
+    done = [t for t in study.trials if t.state == optuna.trial.TrialState.COMPLETE]
+    assert all(t.user_attrs["constraints"][0] <= 0 for t in done)  # refusal rate <= 2 always holds
+    assert study.best_trials
+
+    cfg2 = write_config(tiny_dir, tmp_path / "never", n_trials=3)
+    cfg2.write_text(cfg2.read_text().replace("checkpoint_action",
+                                             'constraints = [ { score = "Tracked - tracked", max = -1.0 } ]\ncheckpoint_action', 1))
+    study2 = engine.open_study(engine.optimize(cfg2))
+    assert all(t.user_attrs["constraints"][0] > 0 for t in study2.trials if t.values)
+    assert study2.best_trials == []  # no feasible trial on the front
+
+    cfg3 = write_config(tiny_dir, tmp_path / "bad", n_trials=1)
+    cfg3.write_text(cfg3.read_text().replace("checkpoint_action",
+                                             'constraints = [ { score = "nope", max = 1 } ]\ncheckpoint_action', 1))
+    with pytest.raises(ValueError, match="unknown score"):
+        engine.optimize(cfg3)

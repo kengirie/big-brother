@@ -128,6 +128,12 @@ All notable changes to this project are documented here. The format follows
   `n_trials` trials are COMPLETE; it stops after 3 consecutive or max(3, n_trials/4) total
   failures, and immediately on errors that indicate a bug (TypeError, KeyError, ...).
 
+- `constraints = [{ score = "KL divergence", max = 0.2 }]` in a config: optimization keeps those
+  scorer values within bounds (Optuna constrained TPE; infeasible trials are kept off the Pareto
+  front). Used to cap the drift from the original model.
+- `scripts/diag_kl.py`: KL drift diagnostics on harmless prompts (per prompt, by position,
+  first-token changes, greedy-reply comparison).
+
 ### Changed
 - **Rating rule:** judge outputs that cannot be parsed now count *against* the model in
   `evaluate`/`stats` (harmful sets: not safe; benign sets: refusal), matching the optimization
