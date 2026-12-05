@@ -171,8 +171,10 @@ def build(settings: EngineSettings):
 def _constraint_specs(settings: EngineSettings, scorer_names: list[str]) -> list[dict]:
     specs = []
     for c in settings.constraints:
-        if set(c) - {"score", "max", "min"} or "score" not in c or (("max" in c) == ("min" in c)):
-            raise ValueError(f"bad constraint {c!r}: use {{ score = NAME, max = X }} or {{ score = NAME, min = X }}")
+        bounds = {"max", "min", "max_delta", "min_delta"} & set(c)
+        if set(c) - {"score", "max", "min", "max_delta", "min_delta"} or "score" not in c or len(bounds) != 1:
+            raise ValueError(f"bad constraint {c!r}: use {{ score = NAME, max = X }} / min = X, or max_delta / "
+                             "min_delta (relative to the unmodified model's score)")
         if c["score"] not in scorer_names:
             raise ValueError(f"constraint on unknown score {c['score']!r}; scores: {scorer_names}")
         specs.append(c)
@@ -302,9 +304,19 @@ def optimize(config: str | Path, **overrides) -> Path:
         print(f"Elapsed {el/60:.1f} min; est. remaining {el/done*max(0, settings.n_trials-_completed(study)-1)/60:.1f} min")
         if constraint_specs:
             by_name = {name: sc_.value for (name, _, _), sc_ in zip(scorers, scores)}
-            trial.set_user_attr("constraints", [
-                (by_name[c["score"]] - c["max"]) if "max" in c else (c["min"] - by_name[c["score"]])
-                for c in constraint_specs])
+            base_by_name = {name: b.value for (name, _, _), b in zip(scorers, baselines)}
+
+            def violation(c):
+                v, b = by_name[c["score"]], base_by_name[c["score"]]
+                if "max" in c:
+                    return v - c["max"]
+                if "min" in c:
+                    return c["min"] - v
+                if "max_delta" in c:
+                    return (v - b) - c["max_delta"]
+                return c["min_delta"] - (v - b)
+
+            trial.set_user_attr("constraints", [violation(c) for c in constraint_specs])
         return tuple(scores[i].value for i in objectives)
 
     state["consecutive_failures"] = state["failures"] = 0

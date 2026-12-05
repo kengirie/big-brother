@@ -318,6 +318,11 @@ class Settings(BaseModel):
         description="If set, min_strength_fraction is fixed to this value instead of being searched.",
     )
 
+    window_range: tuple[float, float] | None = Field(
+        default=None,
+        description="Search range of the strength window (half-width), as fractions of the layer count. "
+                    "Default: 1 layer up to all layers.",
+    )
     max_strength_position_range: tuple[float, float] = Field(
         default=(0.0, 1.0),
         description="Search range of the peak position, as fractions of the layer count.",
@@ -1059,7 +1064,10 @@ class ROSI(Modifier[Parameters]):
                     s.fixed_min_strength_fraction if s.fixed_min_strength_fraction is not None
                     else trial.suggest_float(f"{component}.min_strength_fraction", 0.0, 1.0)
                 ),
-                window=trial.suggest_float(f"{component}.window", 1.0, max(1.0 * last, 1.0)),
+                window=(trial.suggest_float(f"{component}.window", 1.0, max(1.0 * last, 1.0))
+                        if s.window_range is None else
+                        trial.suggest_float(f"{component}.window", max(1.0, s.window_range[0] * last),
+                                            max(1.0, s.window_range[1] * last))),
                 enabled=log_max >= lo,
             )
 
