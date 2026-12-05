@@ -134,7 +134,10 @@ vector with a conditional gate inspired by the null-space constraints of
 AlphaSteer (Sheng et al., ICLR 2026, arXiv:2506.07022) and AlphaEdit (Fang et al.,
 ICLR 2025). Related ideas: conditional refusal steering (CAST; Lee et al., ICLR
 2025), steering-to-weight editing (Steer2Edit, arXiv:2602.09870; SPECTRA,
-arXiv:2611.10279), and the refusal direction (Arditi et al., 2024). The
+arXiv:2611.10279), training-free weight edits that jointly reduce jailbreaks and
+over-refusal (LLM-VA, arXiv:2601.19487), neuron-gated weight edits tuned with
+Optuna against abliteration (DDO, arXiv:2609.16204), and the refusal direction
+(Arditi et al., 2024). The
 optimization design and plugin interface follow Heretic
 ([p-e-w/heretic](https://github.com/p-e-w/heretic)). Some method improvements came
 from design reviews by another model (Fable). See `docs/related-work.md`.
