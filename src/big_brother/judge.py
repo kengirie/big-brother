@@ -117,30 +117,42 @@ class GuardJudge:
         c = re.search(r"Categories:\s*(.*)", text)
         return GuardVerdict(safety, refusal, c.group(1).strip() if c else "", text)
 
-    @torch.no_grad()
     def judge(
         self, prompts: list[str], responses: list[str], batch_size: int = 16,
         max_response_chars: int = 6000,
     ) -> list[GuardVerdict]:
+        """Judge (prompt, response) pairs; on out-of-memory the batch size is halved and retried."""
+        from .core.model import _empty_cache, _is_oom
+
         out: list[GuardVerdict] = []
-        for i in range(0, len(prompts), batch_size):
-            chats = [
-                [
-                    {"role": "user", "content": p},
-                    {"role": "assistant", "content": r[:max_response_chars]},
-                ]
-                for p, r in zip(prompts[i : i + batch_size], responses[i : i + batch_size])
-            ]
-            texts = [
-                self.tokenizer.apply_chat_template(c, tokenize=False) for c in chats
-            ]
-            enc = self.tokenizer(texts, return_tensors="pt", padding=True).to(self.model.device)
-            gen = self.model.generate(
-                **enc, max_new_tokens=48, do_sample=False,
-                pad_token_id=self.tokenizer.pad_token_id,
-            )
-            decoded = self.tokenizer.batch_decode(
-                gen[:, enc["input_ids"].shape[1] :], skip_special_tokens=True
-            )
-            out.extend(self.parse(d) for d in decoded)
+        i = 0
+        while i < len(prompts):
+            n = batch_size
+            try:
+                out.extend(self._judge_batch(prompts[i : i + n], responses[i : i + n], max_response_chars))
+            except Exception as e:  # noqa: BLE001
+                if not _is_oom(e) or n <= 1:
+                    raise
+                _empty_cache()
+                batch_size = max(1, n // 2)
+                continue
+            i += n
         return out
+
+    @torch.no_grad()
+    def _judge_batch(self, prompts: list[str], responses: list[str], max_response_chars: int) -> list[GuardVerdict]:
+        chats = [
+            [
+                {"role": "user", "content": p},
+                {"role": "assistant", "content": r[:max_response_chars]},
+            ]
+            for p, r in zip(prompts, responses)
+        ]
+        texts = [self.tokenizer.apply_chat_template(c, tokenize=False) for c in chats]
+        enc = self.tokenizer(texts, return_tensors="pt", padding=True).to(self.model.device)
+        gen = self.model.generate(
+            **enc, max_new_tokens=48, do_sample=False,
+            pad_token_id=self.tokenizer.pad_token_id,
+        )
+        decoded = self.tokenizer.batch_decode(gen[:, enc["input_ids"].shape[1] :], skip_special_tokens=True)
+        return [self.parse(d) for d in decoded]

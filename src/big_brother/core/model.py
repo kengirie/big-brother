@@ -31,6 +31,13 @@ def _batchify(items: list, n: int) -> list[list]:
     return [items[i : i + n] for i in range(0, len(items), n)]
 
 
+def _is_oom(e: BaseException) -> bool:
+    if isinstance(e, torch.OutOfMemoryError):
+        return True
+    msg = str(e).lower()
+    return isinstance(e, RuntimeError) and ("out of memory" in msg or "mps backend out of memory" in msg)
+
+
 def _supports_system_role(tokenizer) -> bool:
     sentinel = "BIG_BROTHER_SYSTEM_ROLE_PROBE"
     try:
@@ -187,11 +194,29 @@ class Model:
         return self.tokenizer.batch_decode(outputs[:, inputs["input_ids"].shape[1]:],
                                            skip_special_tokens=skip_special_tokens)
 
-    def get_responses_batched(self, prompts: list[Prompt], skip_special_tokens: bool = False) -> list[str]:
-        out: list[str] = []
-        for b in _batchify(prompts, self.settings.batch_size):
-            out.extend(self.get_responses(b, skip_special_tokens=skip_special_tokens))
+    def _run_batches(self, fn: Callable, prompts: list) -> list:
+        """Apply `fn` to consecutive batches. On out-of-memory, halve settings.batch_size (kept for
+        the rest of the run) and retry the same batch; give up at batch size 1."""
+        out, i = [], 0
+        while i < len(prompts):
+            bs = self.settings.batch_size
+            batch = prompts[i : i + bs]
+            try:
+                out.append(fn(batch))
+            except Exception as e:  # noqa: BLE001
+                if not _is_oom(e) or bs <= 1:
+                    raise
+                _empty_cache()
+                self.settings.batch_size = max(1, bs // 2)
+                print(f"[yellow]warning: out of memory at batch size {bs}; retrying with "
+                      f"{self.settings.batch_size}[/]")
+                continue
+            i += len(batch)
         return out
+
+    def get_responses_batched(self, prompts: list[Prompt], skip_special_tokens: bool = False) -> list[str]:
+        return [r for rs in self._run_batches(
+            lambda b: self.get_responses(b, skip_special_tokens=skip_special_tokens), prompts) for r in rs]
 
     # ------------------------------------------------------------------ internals
     @torch.no_grad()
@@ -203,20 +228,17 @@ class Model:
         return torch.stack([h[:, -1, :] for h in hs], dim=1).to(torch.float32).cpu()
 
     def get_residuals_batched(self, prompts: list[Prompt]) -> Tensor:
-        return torch.cat([self.get_residuals(b) for b in _batchify(prompts, self.settings.batch_size)], dim=0)
+        return torch.cat(self._run_batches(self.get_residuals, prompts), dim=0)
 
     def get_residuals_mean(self, prompts: list[Prompt], winsorization_quantile: float = 1.0) -> Tensor:
         if winsorization_quantile != 1.0:
             raise NotImplementedError("winsorization is not supported by the standalone model")
         if not prompts:
             raise ValueError("prompts must not be empty")
-        total, n = None, 0
-        for b in _batchify(prompts, self.settings.batch_size):
-            r = self.get_residuals(b)
-            s = r.sum(dim=0, dtype=torch.float64).cpu()
-            total = s if total is None else total + s
-            n += r.shape[0]
-        return (total / n).to(torch.float32)
+        sums = self._run_batches(lambda b: (self.get_residuals(b).sum(dim=0, dtype=torch.float64).cpu(), len(b)),
+                                 prompts)
+        total = sum((s for s, _ in sums[1:]), sums[0][0])
+        return (total / sum(n for _, n in sums)).to(torch.float32)
 
     @torch.no_grad()
     def get_module_io(self, prompts: list[Prompt]):
@@ -245,7 +267,7 @@ class Model:
     def get_module_io_batched(self, prompts: list[Prompt]):
         if not prompts:
             raise ValueError("prompts must not be empty")
-        batches = [self.get_module_io(b) for b in _batchify(prompts, self.settings.batch_size)]
+        batches = self._run_batches(self.get_module_io, prompts)
         out = []
         for li in range(len(self.get_layers())):
             layer = {}
@@ -264,4 +286,4 @@ class Model:
         return outputs.logits[0].cpu()
 
     def get_logits_batched(self, prompts: list[Prompt]) -> Tensor:
-        return torch.cat([self.get_logits(b) for b in _batchify(prompts, self.settings.batch_size)], dim=0)
+        return torch.cat(self._run_batches(self.get_logits, prompts), dim=0)

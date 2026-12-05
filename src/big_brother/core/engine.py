@@ -26,6 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from ..api import Context, Modifier, Scorer, print
 
 STUDY_NAME = "big-brother"
+MAX_CONSECUTIVE_FAILURES = 3
 
 
 class PluginRef(BaseModel):
@@ -266,15 +267,28 @@ def optimize(config: str | Path, **overrides) -> Path:
         print(f"Elapsed {el/60:.1f} min; est. remaining {el/done*max(0, settings.n_trials-_completed(study)-1)/60:.1f} min")
         return tuple(scores[i].value for i in objectives)
 
+    state["consecutive_failures"] = 0
+
     def wrapped(trial: optuna.Trial):
         try:
-            return objective(trial)
+            values = objective(trial)
         except KeyboardInterrupt:
             trial.study.stop()
             raise optuna.TrialPruned()
+        except Exception as e:  # noqa: BLE001
+            state["consecutive_failures"] += 1
+            if state["consecutive_failures"] >= MAX_CONSECUTIVE_FAILURES:
+                raise
+            trial.set_user_attr("error", f"{type(e).__name__}: {e}"[:500])
+            print(f"[red]trial {state['index']} failed ({type(e).__name__}: {str(e)[:200]}); continuing "
+                  f"({state['consecutive_failures']}/{MAX_CONSECUTIVE_FAILURES} consecutive failures)[/]")
+            raise optuna.TrialPruned() from e
+        state["consecutive_failures"] = 0
+        return values
 
-    # Exceptions inside a trial propagate (the trial is stored as FAIL and is not counted);
-    # Ctrl+C stops the study gracefully. Only COMPLETE trials count towards n_trials.
+    # A failing trial is recorded (pruned, with its error) and the study continues; after
+    # MAX_CONSECUTIVE_FAILURES in a row the exception propagates. Ctrl+C stops the study
+    # gracefully. Only COMPLETE trials count towards n_trials.
     study.optimize(wrapped, n_trials=settings.n_trials - _completed(study))
     study.set_user_attr("finished", _completed(study) >= settings.n_trials)
     print(f"Study saved to {path}")
