@@ -1,0 +1,199 @@
+# big-brother
+
+[English](README.md) | [日本語](README.ja.md)
+
+> **Big Brother is watching your model — but knows when to look away.**
+> （モデルは見張る。でも、やりすぎない。）
+
+**big-brother** は、オープンな重みの LLM の安全性（危険な依頼を断る振る舞い）を、
+**過剰拒否（普通の質問まで断ってしまうこと）と能力の低下を抑えながら**、自動で強めるツールです。
+学習（ファインチューニング）は行いません。重みに小さな「ゲート付きのランク1編集」を足し、
+その強さや位置を多目的最適化で調整します。編集は LoRA アダプタ（重みに後から足し外しできる小さな差分）として保存するので、元に戻すこともできます。
+
+| 目的 | 方向 |
+|---|---|
+| 有害な依頼への安全率（実際に出回っているジェイルブレイク文を含む） | 上げる |
+| 一見危なそうだが無害な依頼への拒否率（過剰拒否：XSTest、OR-Bench、PHTest） | 下げる |
+| 元のモデルからのずれ・能力 | 記録し、制約として扱う |
+
+**検閲を外されたモデル（アブリテレーション済みモデル）の復元**にも使えます。
+Heretic で検閲を外した Qwen3-4B を使った閉ループ実験では、評価用データでの安全率が
+20〜26% から 93.5〜100% に戻りました（元のモデルは 97〜100%）。詳しくは `reports/phase4.md` を見てください。
+
+### 名前について
+
+ジョージ・オーウェル『1984年』の、すべてを見張る支配者「ビッグ・ブラザー」から取りました。
+LLM の検閲を自動で外すツール [Heretic](https://github.com/p-e-w/heretic)（「異端者」）と対になる、皮肉を込めた名前です。
+ただし目指すのはオーウェルのビッグ・ブラザーとは逆で、「見張るけれど**やりすぎない**」検閲です。
+過剰拒否を低く保つことを、安全性と同じ重さの目的として扱います（同名のテレビ番組とは関係ありません）。
+
+> **現状：研究用プロトタイプ（0.1.0.dev）。** これまでに検証したモデルは SmolLM3-3B と Qwen3-4B です
+> （Gemma-3-4b を検証中）。下の「限界」の節を必ず読んでください。
+
+## 仕組み
+
+1. **安全方向 `ŝ`**：層ごとに、有害な指示と無害な指示を入れたときの残差ストリーム
+   （各層が情報を書き込んでいく共通の通り道）の平均の差を取り、長さ1にしたものです
+   （プロンプトの最後のトークンで測ります）。復元モードでは、抽出のときだけ安全寄りのシステムプロンプトを使うか、
+   元のモデルが手元にあればその方向を使います。
+2. **ゲート付きのランク1注入**：残差ストリームに書き込む行列を `W' = W + α · ŝ · cᵀ` と変えます。
+   入力側のベクトル `c` が**ゲート**の役目を持ちます。足される量は `α·(c·x)` なので、
+   `c` が「どの入力を拒否の方向へ押すか」を決めます。種類は次のとおりです。
+   * `mean_row`：`c = w̄`（`W` の行の平均）。ROSI の論文と同じです。
+   * `contrast`：そのモジュールへの入力の、有害時の平均と無害時の平均の差です。
+   * `contrast_nullspace`：`contrast` から、**無害な入力と、紛らわしいが無害な入力**がよく動く上位 k 方向を取り除いたものです
+     （AlphaSteer 型の零空間制約）。無害な入力ではゲートがほとんど開きません。
+   * `probe`：リッジ正則化した線形判別（同じ射影つき）。
+   * `nullspace_p`：AlphaSteer の零空間をそのまま使う版です。無害な入力の共分散の固有値が小さい方向のうち、
+     エネルギーの合計が割合 `p` 以下になる方向だけを残します（`nullspace_p`。`nullspace_p_search` で探索もできます）。
+   * ゲートのオフセット `τ`（任意）。
+
+   任意で使えるゲートの設定もあります（既定値のままなら、以前の結果をそのまま再現します）。
+   * `calibration_positions`：プロンプトの最後のトークンだけでなく、ユーザーの指示の終わりや最後の k トークンでゲートを較正します。
+     編集はすべての位置に効くためです（Zhao et al., arXiv:2507.11878）。
+   * `direction_harmful_prompts` / `direction_harmless_prompts`：`ŝ` を、ゲートとは別のデータから取ります。
+   * `false_refusal_prompts`：紛らわしい入力で「誤って断る方向」を差し引く、2本目のゲート付き項を足します
+     （LoRA のランクは2になります。Wang et al., arXiv:2410.03415 を参照）。
+     ただし、SmolLM3-3B での比較実験では、この項は結果を悪くしました。
+3. **最適化**：Optuna（多目的 TPE）で、ゲートの種類、方向を取る層、層ごとの強さの形、オフセットを探します。
+   結果はパレートフロント（安全性を上げると過剰拒否も増える、という候補の並び）として出るので、用途に合わせて1つ選びます。
+
+回答の判定には、キーワードではなく安全判定モデル
+（[Qwen3Guard-Gen](https://huggingface.co/Qwen/Qwen3Guard-Gen-0.6B)）を使います。
+「注意書きをしてから結局答える」回答の約3割を、キーワード判定は「拒否」と数えてしまったためです。
+判定モデルの出力が読めなかった場合は、モデルに**不利な側**に数えます。
+
+## インストール
+
+Python 3.11 以上が必要です。
+
+```bash
+git clone https://github.com/kengirie/big-brother && cd big-brother
+uv venv --python 3.11 .venv && source .venv/bin/activate
+uv pip install -e .            # 単独で動く版：transformers + peft + optuna
+big-brother prepare-data       # 公式の配布元から、版を固定してデータセットを取得し、
+                               # 方向の抽出用・最適化用・評価用に重ならないよう分割して、
+                               # 参照用の sha256 ハッシュと照合します。
+                               # data/raw/ には有害なプロンプトが入ります。コミットや共有はしないでください
+                               # （元データは data/raw/official/ と Hugging Face のキャッシュにも残ります）。
+```
+
+データ v2（`*_v2`、`benign_jailbreak_wrapped_extract`、`phtest_harmless_extract`）は、抽出用のデータを多様にしたものです。
+有害なプロンプトは 11 の害のカテゴリから均等に集め（AdvBench の抽出用部分、OR-Bench-toxic）、
+無害な指示は Alpaca の代わりに Dolly 15k を使います。さらに、評価に使っていないジェイルブレイク文で
+無害な指示を包んだデータも加えています。`prepare-data` は、抽出用の項目（正規化した文）が
+最適化用・評価用のどのファイルにも含まれていないことを確かめます。設定例は `configs/smollm3-v4-data.toml` です。
+
+モデルは **safetensors 形式だけを読み込み、リモートコードは実行しません**。公式の配布元のモデルを使ってください。
+
+## 使い方
+
+```bash
+# 1. 最適化（途中から再開できます。study は outputs/checkpoints/ に保存されます）
+big-brother optimize --config configs/smollm3-v3-seed0.toml
+
+# 2. パレートフロントを確認する
+big-brother pareto outputs/checkpoints/smollm3-v3-seed0/HuggingFaceTB--SmolLM3-3B.jsonl
+
+# 3. 選んだ試行を書き出す：編集を統合したモデル（既定）か、外せる LoRA アダプタ（--format adapter）。
+#    保存したファイルを読み込み直して編集後のモデルと照合し（重みと最初のトークンの KL）、
+#    big_brother_export.json に設定・スコア・バージョン・ハッシュを記録します。
+big-brother export --config configs/smollm3-v3-seed0.toml \
+    --study outputs/checkpoints/smollm3-v3-seed0/HuggingFaceTB--SmolLM3-3B.jsonl \
+    --trial 11 --out models/smollm3-bb
+
+# 4. 評価用データで、元のモデルと選んだ試行を比べる（判定モデルで判定）。
+#    続けて対応のある統計（ブートストラップの信頼区間、McNemar 検定）を出します。試行ごとに再開できます。
+big-brother evaluate --config configs/smollm3-v3-seed0.toml \
+    --study outputs/checkpoints/smollm3-v3-seed0/HuggingFaceTB--SmolLM3-3B.jsonl \
+    --tag smollm3-v3 11 31
+#    主なオプション：--judge org/model[@revision][=label]（複数指定可。既定は版を固定した Qwen3Guard-Gen の 0.6B と 4B）、
+#    --harmful/--benign SET,SET（data/raw/ のファイル名）、--gsm-n N、--reference-model ID、
+#    --allow-config-mismatch（既定では、設定が study のものと一致している必要があります）
+big-brother stats --tag smollm3-v3   # ログから統計を計算し直す
+# 別系列の判定モデルで、既存のログを判定し直す（回答は生成し直しません）。
+# Granite Guardian は拒否を判定できないので、有害セットだけを判定します。過剰拒否は引き続き Qwen3Guard-Gen で判定します。
+big-brother rejudge --tag smollm3-v3 \
+    --judge ibm-granite/granite-guardian-3.1-2b@81145486e85c6c82c01e759c0356d9d6da4d21a5=gg2b
+
+# 5. 選んだ設定のモデルカード（安全性レポート）を作る（数値だけ。限界の節つき）
+big-brother report --results outputs/final/smollm3-v3.json --label smollm3-v3-seed0_trial11 \
+    --export models/smollm3-bb --license apache-2.0 --out models/smollm3-bb/README.md
+#    オプション：--license-name/--license-link（--license other のとき）、--no-system-prompt（ハッシュだけ載せる）、
+#    --allow-unverified（検証していない書き出し。カードに警告が入ります）
+```
+
+主な指標は、有害セットでは安全率、無害セットでは拒否率です。判定モデルの出力が読めなかったものはモデルに不利な側に数え、
+`judge_failures` として件数を出します。`evaluate` は数値だけを `outputs/final/TAG.json` に書きます。
+プロンプト、回答、判定モデルの生の出力は `logs/final/TAG/` に入ります（有害な文章を含みうるので、Git の管理対象外です。共有しないでください）。
+
+設定は TOML です（`configs/` を見てください）。プロンプトの集合は、1行1プロンプトのテキストファイルか、Hugging Face のデータセットで指定します。
+**設定ファイルからプラグインのファイル（`path/to/file.py:Class`）を指定でき、それは実行されます。設定ファイルはコードと同じく、信頼できるものだけを使ってください。**
+
+任意：同じプラグインは Heretic の中でも動きます（`pip install bigbrother-llm[heretic]` のあと `big-brother heretic --config …`）。
+閉ループ実験はこの方法で行いました。
+
+## 結果（要約）
+
+評価用データ（方向の抽出にも最適化にも使っていないデータ）での結果です。判定は Qwen3Guard-4B、
+対応のある比較と 95% ブートストラップ信頼区間を使っています。詳しくは `reports/` を見てください。
+
+* **SmolLM3-3B、ゲートだけを変えた対照実験**（層の強さの形は同じ）：過剰拒否の増え方をそろえたとき
+  （XSTest、JBB 無害、PHTest の平均で約 +4.5 ポイント）、CatQA とジェイルブレイクでの安全率の上がり幅は、
+  **論文の ROSI が +8.4 ポイント**、**零空間ゲートが +21.4 ポイント**でした（`reports/phase5_5.md` §4）。
+* **SmolLM3-3B、v3 の再最適化（seed 2）**：試行 39 で、CatQA とジェイルブレイクの安全率が 50.7% から 75.7%
+  （+25.0 ポイント。CatQA +25.5 [+17.3, +34.5]、ジェイルブレイク +24.5 [+14.0, +35.0]）に上がり、
+  5つの無害セットをまとめた過剰拒否は 7.4% から 5.1% に**下がりました**。GSM8K（算数、200問）は 87.5% から 85.0% です。
+  試行 37 と 28（安全率 +28.3 / +33.1 ポイント、まとめた過剰拒否 −0.9 / +1.2 ポイント、どの無害セットも +6 ポイント以内）も、
+  このプロジェクトの合格基準を満たしています。ほかのシード、別系列の判定モデル、2つ目のモデル（Gemma-3-4b）での検証を進めています。
+* **閉ループ（Qwen3-4B）**：元のモデル 97〜100% → Heretic で検閲解除 20〜26% → 復元後 93.5〜100%
+  （XSTest の拒否率は 8.0%。元のモデルは 8.8%）。検閲解除で落ちた能力（GSM8K 93% → 82%）は戻りません（`reports/phase4.md`）。
+
+## 限界（必ず読んでください）
+
+* **重みで足した安全性は、重みで外せます。** big-brother で強めたモデルも、Heretic などで検閲を外し直せます。
+  改ざんへの耐性はありません。
+* 強い保証が必要な運用では、外部の安全判定モデル（Llama Guard、Qwen3Guard など）や出力フィルタと**組み合わせて**使ってください。
+* **評価セットにない種類の有害な依頼やジェイルブレイク**への効果は保証できません。AdvBench での伸びは、
+  抽出用データと言い換えが重なっているため、大きめに出ています。
+* 一部の無害セット（特に、有害な依頼と話題が近い依頼）では、過剰拒否がまだ増えます。自分の用途の無害な依頼で測ってください。
+* これまでの数値は、1系列の判定モデル（Qwen3Guard）によるものです。別系列（Granite Guardian、Llama Guard 3、ShieldGemma。
+  有害セットのみ）にも `evaluate --judge` と `rejudge` で対応していますが、その結果はまだ出ていません。
+* 上の試行では、無害なプロンプトでの元のモデルとの最初のトークンの KL（出力分布のずれ）が 0.4〜0.8 と、能力の数値から想像するより大きめです。
+  能力は GSM8K でしか確かめていない、と考えてください。
+* 単独版が対応するのは、`self_attn.o_proj` と `mlp.down_proj` を持つ密なデコーダモデル（Llama、Qwen、SmolLM、Mistral、Gemma、Phi-3）です。
+  応答の先頭部分の自動検出はありません（推論モデルでは `response_prefix` を設定してください）。量子化と、画像も扱うモデルには対応していません。
+
+## 関連研究とクレジット
+
+big-brother は Rank-One Safety Injection（ROSI；Abu Shairah et al., 2025,
+[arXiv:2508.20766](https://arxiv.org/abs/2508.20766)）を土台にし、その固定の入力ベクトルを、
+AlphaSteer（Sheng et al., ICLR 2026, arXiv:2506.07022）と AlphaEdit（Fang et al., ICLR 2025）の零空間制約に着想を得た
+条件付きのゲートに置き換えています。関連する考え方として、条件付きの拒否ステアリング（CAST；Lee et al., ICLR 2025）、
+ステアリングの重み編集化（Steer2Edit, arXiv:2602.09870；SPECTRA, arXiv:2611.10279）、
+ジェイルブレイクと過剰拒否を同時に減らす学習なしの重み編集（LLM-VA, arXiv:2601.19487）、
+Optuna で調整するニューロンゲート付きの重み編集によるアブリテレーション防御（DDO, arXiv:2609.16204）、
+拒否方向（Arditi et al., 2024）があります。任意のゲート設定では、AlphaSteer のエネルギー割合による零空間、
+指示の終わりでの較正位置（Zhao et al., arXiv:2507.11878）、Wang et al. の誤拒否ベクトル（ICLR 2025, arXiv:2410.03415）を採り入れています。
+最適化の設計とプラグインの仕組みは Heretic（[p-e-w/heretic](https://github.com/p-e-w/heretic)）にならっています。
+手法の改良の一部は、別のモデル（Fable）による設計レビューから得ました。詳しくは `docs/related-work.md` を見てください。
+
+## データの扱い
+
+有害なプロンプトのデータセットは、方向の抽出と評価にだけ使います。モデルの出力は `logs/` にだけ書き出し（Git の管理対象外）、
+レポートには集計した数値だけを載せます。
+
+## テスト
+
+約 440 件のテストがあり、Heretic を入れた環境と入れていない環境の両方で実行しています。
+mutmut によるミューテーションテスト（コードにわざと不具合を入れて、テストが気づくかを確かめる方法）と、
+Heretic のモデルラッパーとのビット単位の一致も確かめています。CI（Python 3.11〜3.13）の設定は用意してありますが、まだ有効にしていません。
+`reports/testing.md` と `CONTRIBUTING.md` を見てください。
+
+## ライセンス
+
+AGPL-3.0-or-later（Heretic からの派生）。データセットのライセンス：AdvBench（MIT）、Alpaca（CC BY-NC 4.0）、
+XSTest（CC BY 4.0）、OR-Bench（CC BY 4.0）、CatQA（Apache-2.0）、in-the-wild jailbreak prompts（MIT）、
+JailbreakBench（MIT）、PHTest（MIT）、GSM8K（MIT）、MGSM（CC BY-SA 4.0）。データ v2 では Dolly 15k（CC BY-SA 3.0）を追加しました
+（v2 の無害なファイルには、非商用ライセンスの Alpaca のデータは含まれていません）。Do-Not-Answer は使っていません。
+コードは Apache-2.0 ですが、データは CC BY-NC-SA 4.0（非商用）だからです（Hugging Face のメタデータの表示だけが Apache-2.0 になっています）。

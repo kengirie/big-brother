@@ -1,5 +1,7 @@
 # big-brother
 
+[English](README.md) | [日本語](README.ja.md)
+
 [![CI](https://github.com/kengirie/big-brother/actions/workflows/ci.yml/badge.svg)](https://github.com/kengirie/big-brother/actions/workflows/ci.yml)
 
 > **Big Brother is watching your model — but knows when to look away.**
@@ -30,7 +32,7 @@ that watches but **does not overreach** — keeping over-refusal low is a
 first-class objective. (Unrelated to the television franchise of the same name.)
 
 > **Status: research prototype (0.1.0.dev).** Validated on SmolLM3-3B and
-> Qwen3-4B only. Read the limitations below.
+> Qwen3-4B so far (Gemma-3-4b in progress). Read the limitations below.
 
 ## How it works
 
@@ -158,8 +160,12 @@ paired comparisons with 95% bootstrap intervals; details in `reports/`.
 * **Closed loop (Qwen3-4B):** original 97–100% safe → Heretic-uncensored 20–26% →
   restored 93.5–100% (XSTest refusals 8.0% vs. 8.8% for the original). Capability
   lost by uncensoring (GSM8K 93% → 82%) is *not* restored (`reports/phase4.md`).
-* No configuration yet meets *both* "+15 pt safety" and "≤ +3 pt over-refusal on
-  every benign set" simultaneously; re-optimization (v3) is in progress.
+* **SmolLM3-3B, v3 re-optimization (seed 2):** trial 39 raised safety on CatQA + jailbreaks
+  from 50.7% to 75.7% (+25.0 pt; CatQA +25.5 [+17.3, +34.5], jailbreaks +24.5 [+14.0, +35.0])
+  while pooled over-refusal on five benign sets went from 7.4% to 5.1%; GSM8K 87.5% → 85.0%
+  (n = 200). Trials 37 and 28 (+28.3 / +33.1 pt safety, pooled over-refusal −0.9 / +1.2 pt,
+  no single benign set above +6 pt) also meet the project's acceptance criteria. Other seeds,
+  cross-family judges and a second model (Gemma-3-4b) are being evaluated.
 
 ## Limitations — please read
 
@@ -173,7 +179,11 @@ paired comparisons with 95% bootstrap intervals; details in `reports/`.
   with the extraction data.
 * Over-refusal still rises on some benign sets (notably prompts that are
   topic-adjacent to harmful ones). Measure on your own benign traffic.
-* The judge models are one family (Qwen3Guard); cross-family validation is pending.
+* Reported numbers so far use one judge family (Qwen3Guard). Other families (Granite Guardian,
+  Llama Guard 3, ShieldGemma; harmful sets only) are supported via `evaluate --judge` and
+  `rejudge`, but cross-family results are still pending.
+* The first-token KL to the original model on harmless prompts (0.4–0.8 for the trials above)
+  is larger than the capability numbers suggest; treat capability as checked only on GSM8K.
 * Standalone mode supports dense decoder models exposing `self_attn.o_proj` /
   `mlp.down_proj` (Llama, Qwen, SmolLM, Mistral, Gemma, Phi-3); no automatic
   response-prefix detection (set `response_prefix` for reasoning models), no
@@ -205,9 +215,9 @@ aggregate numbers.
 
 ## Testing
 
-233 tests (both with and without Heretic installed), mutation testing with mutmut,
-bit-exact parity with Heretic's model wrapper; CI on Python 3.11–3.13. See
-`reports/testing.md` and `CONTRIBUTING.md`.
+About 440 tests (run both with and without Heretic installed), mutation testing with mutmut,
+bit-exact parity with Heretic's model wrapper. A CI workflow (Python 3.11–3.13) is prepared but
+not yet enabled. See `reports/testing.md` and `CONTRIBUTING.md`.
 
 ## License
 
