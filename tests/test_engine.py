@@ -159,15 +159,75 @@ def test_export_verification_failure_and_guards(tiny_dir, tmp_path):
     with pytest.raises(RuntimeError, match="verification failed"):
         engine.export(cfg, path, 1, tmp_path / "bad", tolerance=-1.0)
     # the provenance (with the failed verification) is still written for inspection
-    assert json.loads((tmp_path / "bad" / "big_brother_export.json").read_text())["verification"]["passed"] is False
+    bad = json.loads((tmp_path / "bad" / "big_brother_export.json").read_text())
+    assert bad["verification"]["passed"] is False and bad["status"] == "FAILED verification"
+    assert (tmp_path / "bad" / "EXPORT_FAILED").exists()
     with pytest.raises(ValueError, match="unknown export format"):
         engine.export(cfg, path, 1, tmp_path / "x", fmt="gguf")
     other = cfg.with_name("o.toml")
     other.write_text(cfg.read_text().replace("nullspace_k = 4", "nullspace_k = 2"))
-    with pytest.raises(ValueError, match="differs from the one the study"):
+    with pytest.raises(ValueError, match="differ from the study"):
         engine.export(other, path, 1, tmp_path / "y")
+    # changed prompt data (hash recorded at optimize time) is caught too
+    data = Path(json.loads((tmp_path / "bad" / "big_brother_export.json").read_text())["config_text"]
+                .split('[modifier.ROSI.harmless_prompts]\ndataset = "')[1].split('"')[0])
+    original = data.read_text()
+    try:
+        data.write_text(original + "one more prompt\n")
+        with pytest.raises(ValueError, match="data:"):
+            engine.export(cfg, path, 1, tmp_path / "z")
+    finally:
+        data.write_text(original)
+    (tmp_path / "empty").mkdir()
+    engine.export(cfg, path, 1, tmp_path / "empty", verify=False)  # an existing empty directory is fine
+    (tmp_path / "afile").write_text("x")
+    with pytest.raises(FileExistsError):
+        engine.export(cfg, path, 1, tmp_path / "afile")
     out = engine.export(cfg, path, 1, tmp_path / "nv", verify=False)
-    assert json.loads((out / "big_brother_export.json").read_text())["verification"] is None
+    nv = json.loads((out / "big_brother_export.json").read_text())
+    assert nv["verification"] is None and nv["status"].startswith("not verified")
+
+
+@pytest.mark.parametrize("fmt", ["merged", "adapter"])
+def test_export_bf16(tiny_dir, tmp_path, fmt):
+    cfg = write_config(tiny_dir, tmp_path, n_trials=2, extra="")
+    cfg.write_text(cfg.read_text().replace('dtypes = ["float32"]', 'dtypes = ["bfloat16"]'))
+    path = engine.optimize(cfg)
+    out = engine.export(cfg, path, 2, tmp_path / fmt, fmt=fmt)
+    meta = json.loads((out / "big_brother_export.json").read_text())
+    assert meta["dtype"] == "bfloat16" and meta["verification"]["weights"]["passed"]
+    assert meta["status"] == "verified" and str(tmp_path) not in json.dumps({k: meta[k] for k in ("config", "study")})
+
+
+def test_weight_check_detects_a_lost_edit(tiny_dir, tmp_path):
+    """The weight check fails when the saved files do not carry the edit, whatever the prompts."""
+    import torch
+    cfg = write_config(tiny_dir, tmp_path, n_trials=2)
+    path = engine.optimize(cfg)
+    out = engine.export(cfg, path, 2, tmp_path / "ad", fmt="adapter", verify=False)
+    from peft import PeftModel
+    from big_brother.core.model import Model
+    m = Model(engine.load_settings(cfg))
+    m.model = PeftModel.from_pretrained(m.model, str(out))
+    snap = engine._lora_snapshot(m.model)
+    assert snap and engine._check_weights(m.model, snap, "adapter")["passed"]
+    for e in snap:  # pretend the saved adapter lost the edit
+        e["B"] = torch.randn_like(e["B"])
+    assert not engine._check_weights(m.model, snap, "adapter")["passed"]
+    assert not engine._check_weights(m.model, [], "adapter")["passed"]
+
+
+def test_verification_prompts_fallback_is_reported():
+    class Ctx:
+        def load_prompts(self, spec):
+            raise OSError("offline")
+
+    class Mod:
+        class settings:
+            harmful_prompts = object()
+
+    prompts, used = engine._verification_prompts(Mod, Ctx(), "sys")
+    assert len(prompts) == 2 and used is False
 
 
 def test_cli_help_and_pareto(tiny_dir, tmp_path):

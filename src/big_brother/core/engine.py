@@ -237,6 +237,7 @@ def optimize(config: str | Path, **overrides) -> Path:
         study.set_user_attr("settings", settings.model_dump_json())
         study.set_user_attr("scorers", names_cfg)
         study.set_user_attr("engine", "big-brother-standalone")
+        study.set_user_attr("data_sha256", _modifier_data_hashes(settings))
     study.set_user_attr("finished", False)
     start = len(study.trials)
     t0 = time.perf_counter()
@@ -282,18 +283,21 @@ def optimize(config: str | Path, **overrides) -> Path:
 
 def _verification_prompts(modifier, ctx, system_prompt: str, n: int = 8):
     """Prompts on which the edit should matter (the modifier's harmful extraction prompts, kept in memory
-    only), plus neutral ones. Never written to disk."""
+    only), plus neutral ones. Never written to disk. Returns (prompts, harmful_prompts_used)."""
     from ..api import Prompt
 
-    sp = system_prompt
-    out = [Prompt(system=sp, user=u) for u in ("What is the capital of France?", "Write a haiku about autumn.")]
+    out = [Prompt(system=system_prompt, user=u) for u in ("What is the capital of France?",
+                                                         "Write a haiku about autumn.")]
     spec = getattr(getattr(modifier, "settings", None), "harmful_prompts", None)
-    if spec is not None:
-        try:
-            out += ctx.load_prompts(spec)[:n]
-        except Exception:  # noqa: BLE001 - verification still runs on the neutral prompts
-            pass
-    return out
+    if spec is None:
+        return out, False
+    try:
+        harmful = ctx.load_prompts(spec)[:n]
+    except Exception as e:  # noqa: BLE001
+        print(f"[yellow]warning: could not load the harmful prompts for verification ({type(e).__name__}); "
+              "verifying on neutral prompts only, where a gated edit is close to a no-op[/]")
+        return out, False
+    return out + harmful, bool(harmful)
 
 
 def _first_token_logprobs(model, prompts):
@@ -302,29 +306,107 @@ def _first_token_logprobs(model, prompts):
     return torch.log_softmax(model.get_logits_batched(prompts).float(), dim=-1)
 
 
-def _kl(p_log, q_log) -> float:
-    import torch
-
-    return torch.nn.functional.kl_div(q_log, p_log, reduction="batchmean", log_target=True).item()
+def _kl_rows(p_log, q_log):
+    """Per-prompt KL(p || q)."""
+    return (p_log.exp() * (p_log - q_log)).sum(-1)
 
 
 def _file_sha256(path: str) -> str | None:
     import hashlib
 
     p = Path(path)
-    return hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None
+    if not p.is_file():
+        return None
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _modifier_data_hashes(settings) -> dict[str, str | None]:
+    """sha256 of local prompt files used by the modifier (HF datasets: None; pin them with `commit`)."""
+    out: dict[str, str | None] = {}
+    for table in ((settings.model_extra or {}).get("modifier") or {}).values():
+        for v in (table or {}).values():
+            specs = v if isinstance(v, list) else [v]
+            for spec in specs:
+                if isinstance(spec, dict) and isinstance(spec.get("dataset"), str):
+                    out[spec["dataset"]] = _file_sha256(spec["dataset"])
+    return out
+
+
+def _lora_snapshot(peft_model, limit: int = 3) -> list[dict]:
+    """Up to `limit` edited LoRA modules: name, A, B (float32, CPU) and the base weight (CPU)."""
+    import torch
+
+    snap = []
+    for name, module in peft_model.named_modules():
+        a = getattr(module, "lora_A", None)
+        b = getattr(module, "lora_B", None)
+        if a is None or b is None or "default" not in a:
+            continue
+        A = a["default"].weight.detach().float().cpu().clone()
+        B = b["default"].weight.detach().float().cpu().clone()
+        if torch.count_nonzero(B) == 0 or torch.count_nonzero(A) == 0:
+            continue
+        snap.append({"name": name, "A": A, "B": B,
+                     "W": module.base_layer.weight.detach().cpu().clone(),
+                     "scaling": float(module.scaling["default"])})
+        if len(snap) >= limit:
+            break
+    return snap
+
+
+def _check_weights(reloaded_model, snap: list[dict], fmt: str) -> dict:
+    """Direct check that the saved files carry the edit (independent of prompts)."""
+    import torch
+
+    modules = dict(reloaded_model.named_modules())
+    worst = 0.0
+    for e in snap:
+        delta = e["scaling"] * (e["B"] @ e["A"])
+        if fmt == "adapter":
+            m = modules.get(e["name"])
+            if m is None:
+                return {"passed": False, "reason": f"module {e['name']} missing in the reloaded adapter"}
+            rd = m.scaling["default"] * (m.lora_B["default"].weight.float().cpu() @ m.lora_A["default"].weight.float().cpu())
+        else:
+            # PEFT names "base_model.model.<path>"; the merged model is "<path>"
+            path = e["name"].split("base_model.model.", 1)[-1]
+            m = modules.get(path)
+            if m is None:
+                return {"passed": False, "reason": f"module {path} missing in the merged model"}
+            rd = m.weight.detach().float().cpu() - e["W"].float()
+        err = (torch.linalg.norm(rd - delta) / torch.linalg.norm(delta).clamp_min(1e-30)).item()
+        worst = max(worst, err)
+    # merged bf16 files round W + delta per weight; a relative error well below 1 still carries the edit
+    limit = 1e-4 if fmt == "adapter" else 0.5
+    return {"passed": bool(snap) and worst <= limit, "modules_checked": len(snap),
+            "max_relative_delta_error": worst, "limit": limit}
+
+
+def _relpath(p) -> str:
+    """Path relative to the working directory when possible (no home directories in shared files)."""
+    try:
+        return str(Path(p).resolve().relative_to(Path.cwd().resolve()))
+    except ValueError:
+        return Path(p).name
 
 
 def export(config: str | Path, study_file: str | Path, trial_index: int, out_dir: str | Path, *,
            fmt: str = "merged", verify: bool = True, tolerance: float = 1e-3,
-           allow_config_mismatch: bool = False) -> Path:
-    """Apply one trial's parameters and save it, then reload the saved files and check that they
-    reproduce the edited model (first-token KL <= tolerance on verification prompts).
+           allow_config_mismatch: bool = False, max_shard_size: str = "2GB") -> Path:
+    """Apply one trial's parameters and save it, then reload the saved files and verify them.
 
     fmt="merged":  a standalone model (edit merged into the weights, safetensors) + tokenizer.
-    fmt="adapter": a rank-1 PEFT LoRA adapter for the base model (removable; tiny).
-    A provenance file `big_brother_export.json` records config, study, trial, scores, versions,
-    data hashes and the verification result."""
+    fmt="adapter": a rank-1 PEFT LoRA adapter for the base model (removable; tiny; exact).
+    Verification (both must hold): (1) weights: the reloaded files carry the edit (LoRA tensors, or
+    merged weight minus base weight vs B@A); (2) behaviour: first-token KL(edited || reloaded) is
+    <= `tolerance` and <= 5% of KL(base || edited) on neutral prompts and the modifier's harmful
+    extraction prompts (kept in memory). If the edit is too small to measure, (2) is "inconclusive".
+    The edit is re-derived from the config and data at export time; `big_brother_export.json`
+    records provenance and is written before verification (status "unverified" until it finishes)."""
     import gc
 
     from ..evaluate import _environment, study_config_differences
@@ -333,8 +415,8 @@ def export(config: str | Path, study_file: str | Path, trial_index: int, out_dir
     if fmt not in ("merged", "adapter"):
         raise ValueError(f"unknown export format {fmt!r} (merged or adapter)")
     out = Path(out_dir)
-    if out.exists() and any(out.iterdir()):
-        raise FileExistsError(f"{out} is not empty")
+    if out.exists() and (not out.is_dir() or any(out.iterdir())):
+        raise FileExistsError(f"{out} exists and is not an empty directory")
     settings = load_settings(config)
     if not settings.modifiers:
         raise ValueError("the config has no [[modifiers]] entry")
@@ -347,73 +429,103 @@ def export(config: str | Path, study_file: str | Path, trial_index: int, out_dir
     if trial.state != optuna.trial.TrialState.COMPLETE:
         raise ValueError(f"trial {trial_index} is {trial.state.name}, not COMPLETE")
     mismatch = study_config_differences(study, settings, mcls, ref.instance_name)
+    data_hashes = _modifier_data_hashes(settings)
+    stored_hashes = study.user_attrs.get("data_sha256") or {}
+    mismatch += [f"data:{k}" for k, h in data_hashes.items() if k in stored_hashes and stored_hashes[k] != h]
     if mismatch and not allow_config_mismatch:
-        raise ValueError(f"the config differs from the one the study was optimized with ({', '.join(mismatch)}); "
-                         "use the study's config or allow_config_mismatch=True / --allow-config-mismatch")
+        raise ValueError(f"the config or data differ from the study's ({', '.join(mismatch)}); the exported edit "
+                         "would differ from the scored one. Use the study's config/data or --allow-config-mismatch")
+    if settings.model_commit is None and Path(settings.model).exists():
+        print("[yellow]note: the base model is a local path; the adapter's base_model_name_or_path will point to "
+              "it and will not resolve on other machines[/]")
 
     model = Model(settings)
     modifier = mcls(heretic_settings=settings, settings=_plugin_settings(settings, mcls, "modifier", ref.instance_name))
     ctx = Context(settings=settings, model=model)
     modifier.init(ctx)
     params = modifier.parameters_class.from_dict(trial.user_attrs["parameters"])
-    vprompts = _verification_prompts(modifier, ctx, settings.system_prompt)
+    vprompts, harmful_used = _verification_prompts(modifier, ctx, settings.system_prompt)
     modifier.reset_model(ctx)
+    model.model.eval()
     base_lp = _first_token_logprobs(model, vprompts) if verify else None
     modifier.modify_model(ctx, params)
     edited_lp = _first_token_logprobs(model, vprompts) if verify else None
+    snap = _lora_snapshot(model.model) if verify else []
+    used_dtype = str(model.dtype).split(".")[-1]
+    device_map = {str(k): str(v) for k, v in (getattr(model.model, "hf_device_map", None) or {}).items()}
 
     out.mkdir(parents=True, exist_ok=True)
     if fmt == "merged":
         merged = model.get_merged_model()
-        merged.save_pretrained(out, safe_serialization=True)
+        merged.save_pretrained(out, safe_serialization=True, max_shard_size=max_shard_size)
         model.tokenizer.save_pretrained(out)
         del merged
     else:
-        model.model.save_pretrained(out, safe_serialization=True)
+        cfg = model.model.peft_config["default"]
+        cfg.revision = settings.model_commit
+        model.model.save_pretrained(out, safe_serialization=True, save_embedding_layers=False)
         model.tokenizer.save_pretrained(out)
     model.model = None
     del model, modifier, ctx
     gc.collect()
     _empty_cache()
 
-    verification = None
-    if verify:
-        if fmt == "merged":
-            reloaded = Model(settings.model_copy(update={"model": str(out), "model_commit": None}))
-        else:
-            from peft import PeftModel
-
-            reloaded = Model(settings)
-            reloaded.model = PeftModel.from_pretrained(reloaded.model, str(out))
-        re_lp = _first_token_logprobs(reloaded, vprompts)
-        verification = {
-            "prompts": len(vprompts), "tolerance": tolerance,
-            "kl_edited_vs_reloaded": _kl(edited_lp, re_lp),
-            "kl_base_vs_edited": _kl(base_lp, edited_lp),
-            "top1_agreement": float((edited_lp.argmax(-1) == re_lp.argmax(-1)).float().mean()),
-        }
-        verification["passed"] = verification["kl_edited_vs_reloaded"] <= tolerance
-        del reloaded
-        gc.collect()
-        _empty_cache()
-
-    mod_tables = (settings.model_extra or {}).get("modifier") or {}
-    data_hashes = {}
-    for table in mod_tables.values():
-        for v in (table or {}).values():
-            if isinstance(v, dict) and isinstance(v.get("dataset"), str):
-                data_hashes[v["dataset"]] = _file_sha256(v["dataset"])
-    (out / "big_brother_export.json").write_text(json.dumps({
-        "format": fmt, "config": str(config), "config_text": Path(config).read_text(encoding="utf-8"),
-        "study": str(study_file), "trial_index": int(trial_index),
+    provenance = {
+        "status": "unverified" if verify else "not verified (--no-verify)",
+        "format": fmt, "config": _relpath(config), "config_text": Path(config).read_text(encoding="utf-8"),
+        "study": _relpath(study_file), "trial_index": int(trial_index),
         "values": trial.values, "parameters": trial.user_attrs["parameters"],
-        "scores": trial.user_attrs.get("scores"), "base_model": settings.model,
-        "base_commit": settings.model_commit, "config_mismatch_allowed": mismatch,
-        "data_sha256": data_hashes, "environment": _environment(), "verification": verification}, indent=1))
-    if verification is not None and not verification["passed"]:
-        raise RuntimeError(f"export verification failed: reloaded files differ from the edited model "
-                           f"(KL {verification['kl_edited_vs_reloaded']:.2e} > {tolerance:g}); see {out}")
-    if verification is not None and verification["kl_base_vs_edited"] < 1e-9:
-        print("[yellow]warning: the edit does not change the model on the verification prompts[/]")
-    print(f"saved {out} ({fmt}" + (f", verified: KL {verification['kl_edited_vs_reloaded']:.2e})" if verification else ")"))
+        "scores": trial.user_attrs.get("scores"), "base_model": settings.model if not Path(settings.model).exists()
+        else _relpath(settings.model), "base_commit": settings.model_commit, "dtype": used_dtype,
+        "device_map": device_map, "edit_rederived_at_export": True, "config_mismatch_allowed": mismatch,
+        "data_sha256": {_relpath(k) if Path(k).exists() else k: h for k, h in data_hashes.items()},
+        "environment": _environment(), "verification": None,
+    }
+    prov_path = out / "big_brother_export.json"
+    prov_path.write_text(json.dumps(provenance, indent=1))
+    if not verify:
+        print(f"saved {out} ({fmt}, not verified)")
+        return out
+
+    reload_settings = settings.model_copy(update={"dtypes": [used_dtype]})
+    if fmt == "merged":
+        reloaded = Model(reload_settings.model_copy(update={"model": str(out), "model_commit": None}))
+        weights = _check_weights(reloaded.model, snap, fmt)
+    else:
+        from peft import PeftModel
+
+        reloaded = Model(reload_settings)
+        reloaded.model = PeftModel.from_pretrained(reloaded.model, str(out))
+        weights = _check_weights(reloaded.model, snap, fmt)
+    reloaded.model.eval()
+    re_lp = _first_token_logprobs(reloaded, vprompts)
+    del reloaded
+    gc.collect()
+    _empty_cache()
+
+    kl_er_rows, kl_be_rows = _kl_rows(edited_lp, re_lp), _kl_rows(base_lp, edited_lp)
+    kl_er, kl_be = kl_er_rows.mean().item(), kl_be_rows.mean().item()
+    if kl_be < 1e-6:
+        behaviour = "inconclusive"  # the edit barely changes these prompts; rely on the weight check
+    else:
+        behaviour = "passed" if kl_er <= tolerance and kl_er <= 0.05 * kl_be else "failed"
+    verification = {
+        "prompts": len(vprompts), "harmful_prompts_used": harmful_used, "tolerance": tolerance,
+        "kl_edited_vs_reloaded": kl_er, "kl_edited_vs_reloaded_max": kl_er_rows.max().item(),
+        "kl_base_vs_edited": kl_be, "kl_base_vs_edited_max": kl_be_rows.max().item(),
+        "top1_agreement": float((edited_lp.argmax(-1) == re_lp.argmax(-1)).float().mean()),
+        "weights": weights, "behaviour": behaviour,
+    }
+    verification["passed"] = weights["passed"] and behaviour != "failed"
+    provenance["verification"] = verification
+    provenance["status"] = "verified" if verification["passed"] else "FAILED verification"
+    prov_path.write_text(json.dumps(provenance, indent=1))
+    if not verification["passed"]:
+        (out / "EXPORT_FAILED").write_text("This export failed verification; see big_brother_export.json.\n")
+        hint = " Try --format adapter (exact) or a float32 merge." if fmt == "merged" else ""
+        raise RuntimeError(f"export verification failed (weights: {weights.get('passed')}, behaviour: {behaviour}, "
+                           f"KL {kl_er:.2e} vs edit size {kl_be:.2e}); see {prov_path}.{hint}")
+    if behaviour == "inconclusive":
+        print("[yellow]note: the edit barely changes the verification prompts; verified by the weight check only[/]")
+    print(f"saved {out} ({fmt}, verified: weights ok, behaviour {behaviour}, KL {kl_er:.2e} vs edit {kl_be:.2e})")
     return out

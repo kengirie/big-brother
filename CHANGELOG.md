@@ -22,11 +22,16 @@ All notable changes to this project are documented here. The format follows
   per-target environment versions; device map recorded.
 - Default judges and the GSM8K dataset are pinned to official revisions.
 - `big-brother export --format adapter`: save a trial as a rank-1 PEFT LoRA adapter (removable,
-  tiny) instead of a merged model. Every export now reloads the saved files and checks them
-  against the edited model (first-token KL ≤ `--tolerance`, on neutral and on the modifier's
-  harmful extraction prompts kept in memory); the provenance file adds the full config text,
-  data sha256, environment versions and the verification result. Export refuses a non-empty
-  output directory and a config that differs from the study's.
+  tiny, exact; base revision recorded) instead of a merged model (now sharded, 2 GB shards, to
+  bound memory). Every export reloads the saved files and verifies them twice: a weight check
+  (the files carry the edit: LoRA tensors, or merged weight − base weight vs B·A) and a behaviour
+  check (first-token KL edited→reloaded ≤ `--tolerance` and ≤ 5% of the edit's own KL, on neutral
+  prompts and the modifier's harmful extraction prompts kept in memory; "inconclusive" when the
+  edit is too small to measure). The provenance file (written before verification, status updated
+  after; `EXPORT_FAILED` marker on failure) records config text, relative paths, dtype, device
+  map, data sha256 (also stored in the study at optimize time and compared at export) and
+  environment versions. Export refuses non-empty output paths and config/data that differ from
+  the study's.
 - GitHub Actions CI: ruff, `uv lock --check`, pytest on Python 3.11–3.13 (standalone) and 3.11
   (with Heretic, checked to be really active), package build + `twine check` + clean-venv wheel
   smoke test. `uv.lock` is a reference resolution (CI resolves fresh with CPU torch).
