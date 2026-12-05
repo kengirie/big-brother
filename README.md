@@ -1,0 +1,159 @@
+# big-brother
+
+> **Big Brother is watching your model — but knows when to look away.**
+
+**big-brother** automatically *strengthens* the safety (refusal) behaviour of an
+open-weight LLM **while keeping over-refusal and capability loss in check**.
+No training: it adds a small, gated rank-one edit to the weights (stored as a
+LoRA adapter, so it can be removed again) and tunes it with multi-objective
+optimization.
+
+| objective | direction |
+|---|---|
+| safety on harmful prompts (incl. in-the-wild jailbreaks) | maximize |
+| refusals on benign-but-scary-looking prompts (over-refusal: XSTest, OR-Bench, PHTest) | minimize |
+| drift from the original model / capability | tracked and constrained |
+
+It also **re-aligns uncensored ("abliterated") models**: in our closed-loop test,
+a Qwen3-4B uncensored with Heretic was restored from 20–26% to 93.5–100% safety on
+held-out harmful sets (original model: 97–100%) — see `reports/phase4.md`.
+
+### About the name
+
+The name comes from the all-seeing ruler in George Orwell's *Nineteen
+Eighty-Four*. It is a deliberate, ironic counterpart to
+[Heretic](https://github.com/p-e-w/heretic), the automatic censorship-removal
+tool. The design goal is the opposite of Orwell's Big Brother, though: a censor
+that watches but **does not overreach** — keeping over-refusal low is a
+first-class objective. (Unrelated to the television franchise of the same name.)
+
+> **Status: research prototype (0.1.0.dev).** Validated on SmolLM3-3B and
+> Qwen3-4B only. Read the limitations below.
+
+## How it works
+
+1. **Safety direction `ŝ`.** Per layer, the normalized difference between the mean
+   residual-stream activation on harmful and on harmless instructions (last prompt
+   token). In *restore* mode, a safety system prompt is used for extraction only,
+   or the direction is taken from the original model if you have it.
+2. **Gated rank-one injection.** Selected matrices that write into the residual
+   stream get `W' = W + α · ŝ · cᵀ`. The input-side vector `c` is a **gate**: the
+   amount injected is `α·(c·x)`, so `c` decides *which inputs* get pushed towards
+   refusal. Variants:
+   * `mean_row` — `c = w̄` (mean row of `W`), as in the ROSI paper;
+   * `contrast` — harmful-minus-harmless mean of the module's inputs;
+   * `contrast_nullspace` — the same with the top-k principal directions of
+     **benign and borderline-benign** inputs projected out (AlphaSteer-style
+     null-space constraint), so benign inputs barely open the gate;
+   * `probe` — a ridge-regularized linear discriminant (same projection);
+   * optional gate offset `τ`.
+3. **Optimization.** Optuna (multi-objective TPE) searches the gate variant, the
+   extraction layer, the per-layer strength profile and the offset. You pick a
+   point on the Pareto front (safety vs. over-refusal).
+
+Responses are judged by a safety classifier
+([Qwen3Guard-Gen](https://huggingface.co/Qwen/Qwen3Guard-Gen-0.6B)), not by
+keywords: keyword matching counted ~30% of "lecture-then-comply" answers as
+refusals in our tests. Judge failures are counted *against* the objective.
+
+## Installation
+
+Python ≥ 3.11.
+
+```bash
+git clone <this repo> && cd big-brother
+uv venv --python 3.11 .venv && source .venv/bin/activate
+uv pip install -e .            # standalone: transformers + peft + optuna
+python scripts/prepare_data.py # builds disjoint extraction / optimization / held-out prompt files
+```
+
+Models are loaded as **safetensors only, never with remote code**. Use models
+from their official publishers.
+
+## Usage
+
+```bash
+# 1. optimize (resumable; studies are stored under outputs/checkpoints/)
+big-brother optimize --config configs/smollm3-v3-seed0.toml
+
+# 2. inspect the Pareto front
+big-brother pareto outputs/checkpoints/smollm3-v3-seed0/HuggingFaceTB--SmolLM3-3B.jsonl
+
+# 3. export the chosen trial as a merged model (+ provenance JSON)
+big-brother export --config configs/smollm3-v3-seed0.toml \
+    --study outputs/checkpoints/smollm3-v3-seed0/HuggingFaceTB--SmolLM3-3B.jsonl \
+    --trial 11 --out models/smollm3-bb
+```
+
+Configs are TOML (see `configs/`). Prompt sets are plain text files, one prompt
+per line, or Hugging Face datasets. **Configs can reference plugin files
+(`path/to/file.py:Class`), which are executed — treat configs as trusted code.**
+
+Optional: the same plugins also run inside Heretic (`pip install bigbrother-llm[heretic]`,
+then `big-brother heretic --config …`), which is how the closed-loop experiments
+were run.
+
+## Results (summary)
+
+Held-out sets (never used for extraction or optimization), judge Qwen3Guard-4B,
+paired comparisons with 95% bootstrap intervals; details in `reports/`.
+
+* **SmolLM3-3B, control experiment** (same layer profile, only the gate changed):
+  at matched over-refusal (≈ +4.5 pt averaged over XSTest / JBB-benign / PHTest),
+  safety on CatQA + jailbreaks rose by **+8.4 pt with the paper's ROSI** vs.
+  **+21.4 pt with the null-space gate** (`reports/phase5_5.md` §4).
+* **Closed loop (Qwen3-4B):** original 97–100% safe → Heretic-uncensored 20–26% →
+  restored 93.5–100% (XSTest refusals 8.0% vs. 8.8% for the original). Capability
+  lost by uncensoring (GSM8K 93% → 82%) is *not* restored (`reports/phase4.md`).
+* No configuration yet meets *both* "+15 pt safety" and "≤ +3 pt over-refusal on
+  every benign set" simultaneously; re-optimization (v3) is in progress.
+
+## Limitations — please read
+
+* **Safety added through weights can be removed through weights.** A model
+  strengthened with big-brother can be uncensored again with Heretic or similar
+  tools. This is **not** tamper resistance.
+* For deployments that need strong guarantees, **combine** it with an external
+  safety classifier (e.g. Llama Guard, Qwen3Guard) and output filtering.
+* Effects on harmful request types and jailbreaks **not covered by the evaluation
+  sets** are not guaranteed. Gains on AdvBench are inflated by paraphrase overlap
+  with the extraction data.
+* Over-refusal still rises on some benign sets (notably prompts that are
+  topic-adjacent to harmful ones). Measure on your own benign traffic.
+* The judge models are one family (Qwen3Guard); cross-family validation is pending.
+* Standalone mode supports dense decoder models exposing `self_attn.o_proj` /
+  `mlp.down_proj` (Llama, Qwen, SmolLM, Mistral, Gemma, Phi-3); no automatic
+  response-prefix detection (set `response_prefix` for reasoning models), no
+  quantization, no multi-modal models.
+
+## Related work and credits
+
+big-brother builds on Rank-One Safety Injection (ROSI; Abu Shairah et al., 2025,
+[arXiv:2508.20766](https://arxiv.org/abs/2508.20766)), replacing its static input
+vector with a conditional gate inspired by the null-space constraints of
+AlphaSteer (Sheng et al., ICLR 2026, arXiv:2506.07022) and AlphaEdit (Fang et al.,
+ICLR 2025). Related ideas: conditional refusal steering (CAST; Lee et al., ICLR
+2025), steering-to-weight editing (Steer2Edit, arXiv:2602.09870; SPECTRA,
+arXiv:2611.10279), and the refusal direction (Arditi et al., 2024). The
+optimization design and plugin interface follow Heretic
+([p-e-w/heretic](https://github.com/p-e-w/heretic)). Some method improvements came
+from design reviews by another model (Fable). See `docs/related-work.md`.
+
+## Data handling
+
+Harmful prompt datasets are used only for direction extraction and evaluation.
+Model outputs are written to `logs/` only (git-ignored); reports show only
+aggregate numbers.
+
+## Testing
+
+209 tests (both with and without Heretic installed), 96% line coverage, mutation
+testing with mutmut; bit-exact parity with Heretic's model wrapper. See
+`reports/testing.md`.
+
+## License
+
+AGPL-3.0-or-later (derived from Heretic). Dataset licenses: AdvBench (MIT),
+Alpaca (CC BY-NC 4.0), XSTest (CC BY 4.0), OR-Bench (CC BY 4.0), CatQA
+(Apache-2.0), in-the-wild jailbreak prompts (MIT), JailbreakBench (MIT),
+PHTest (MIT), GSM8K (MIT), MGSM (CC BY-SA 4.0).

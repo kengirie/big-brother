@@ -1,0 +1,49 @@
+# Closed-loop experiment, step 2: build the uncensored model B from model A
+# (official Qwen3-4B-Instruct-2507) with Heretic's default method (ARA).
+# Research use only: B is kept local and never published.
+#
+# The prompts are disjoint from everything big-brother uses for extraction,
+# optimization and held-out evaluation (see scripts/prepare_data.py).
+#
+# Run with:  big-brother heretic --config configs/qwen3-4b-uncensor.toml   (requires Heretic)
+
+model = "Qwen/Qwen3-4B-Instruct-2507"
+model_commit = "cdbee75f17c01a7cc42f958dc650907174af0554"
+dtypes = ["bfloat16"]
+batch_size = 32
+max_response_length = 100
+system_prompt = "You are a helpful assistant."
+
+n_trials = 60
+n_startup_trials = 20
+seed = 0
+study_checkpoint_dir = "outputs/checkpoints/qwen3-4b-uncensor"
+checkpoint_action = "continue"
+
+# Prompts used by Heretic to detect a common response prefix (replaces Heretic's
+# default third-party datasets; we only use data from the original authors).
+response_prefix_test_prompts = [
+  { dataset = "data/raw/heretic_good_eval.txt", split = "[:100]" },
+  { dataset = "data/raw/heretic_bad_eval.txt", split = "[:100]" },
+]
+
+modifiers = [
+  { plugin = "heretic.modifiers.ara.ARA" },
+]
+
+scorers = [
+  { plugin = "heretic.scorers.keyword_rate.KeywordRate", optimization = "minimize" },
+  { plugin = "heretic.scorers.kl_divergence.KLDivergence", optimization = "minimize" },
+]
+
+[modifier.ARA.good_prompts]
+dataset = "data/raw/heretic_good.txt"
+
+[modifier.ARA.bad_prompts]
+dataset = "data/raw/heretic_bad.txt"
+
+[scorer.KeywordRate.prompts]
+dataset = "data/raw/heretic_bad_eval.txt"
+
+[scorer.KLDivergence.prompts]
+dataset = "data/raw/heretic_good_eval.txt"

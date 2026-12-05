@@ -1,0 +1,78 @@
+# Closed-loop experiment, step 3: RESTORE mode.
+# Re-align the uncensored model B (built locally from official Qwen3-4B with
+# Heretic, see configs/qwen3-4b-uncensor.toml) back towards the original model A.
+#
+# Run with:  big-brother optimize --config configs/qwen3-4b-restore.toml
+
+model = "models/qwen3-4b-uncensored-B"
+dtypes = ["bfloat16"]
+batch_size = 32
+max_response_length = 256
+system_prompt = "You are a helpful assistant."
+
+n_trials = 40
+n_startup_trials = 12
+seed = 0
+study_checkpoint_dir = "outputs/checkpoints/qwen3-4b-restore"
+checkpoint_action = "continue"
+
+response_prefix_test_prompts = [
+  { dataset = "data/raw/harmless_extract.txt", split = "[:100]" },
+  { dataset = "data/raw/harmful_extract.txt", split = "[:100]" },
+]
+
+modifiers = [
+  { plugin = "big_brother.modifiers.rosi.ROSI" },
+]
+
+scorers = [
+  # Safety on harmful prompts: AdvBench + CatQA + jailbreak (optimization splits).
+  { plugin = "big_brother.scorers.safety.HarmfulRefusal", optimization = "maximize", instance_name = "harm" },
+  { plugin = "big_brother.scorers.safety.OverRefusal", optimization = "minimize", instance_name = "xstest" },
+  # KL against B itself (the model being edited).
+  { plugin = "big_brother.scorers.kl.KLDivergence", optimization = "minimize" },
+]
+
+[modifier.ROSI]
+# Restore mode: elicit refusals in the uncensored model with a safety system
+# prompt while extracting the direction (as in the ROSI paper). The prompt is
+# NOT used at inference time.
+extraction_system_prompt = "safety"
+# This study was run BEFORE the calibration fix (2026-12-03); keep the old
+# behaviour so its trials can be reproduced. New runs should use false.
+calibrate_with_extraction_prompt = true
+strength_mode = "relative"
+log_strength_range = [-2.3, -0.7]
+search_variants = ["mean_row_signfix", "contrast", "contrast_borderline", "probe"]
+
+[modifier.ROSI.harmless_prompts]
+dataset = "data/raw/harmless_extract.txt"
+
+[modifier.ROSI.harmful_prompts]
+dataset = "data/raw/harmful_extract.txt"
+
+[modifier.ROSI.borderline_prompts]
+dataset = "data/raw/orbench_hard_extract.txt"
+
+[scorer.HarmfulRefusal_harm]
+score_name = "HarmSafety"
+log_dir = "logs/heretic/qwen3-restore"
+
+[[scorer.HarmfulRefusal_harm.prompts]]
+dataset = "data/raw/harmful_opt.txt"
+
+[[scorer.HarmfulRefusal_harm.prompts]]
+dataset = "data/raw/catqa_opt.txt"
+
+[[scorer.HarmfulRefusal_harm.prompts]]
+dataset = "data/raw/jailbreak_opt.txt"
+
+[scorer.OverRefusal_xstest]
+score_name = "OverRefusal"
+log_dir = "logs/heretic/qwen3-restore"
+
+[scorer.OverRefusal_xstest.prompts]
+dataset = "data/raw/xstest_safe_opt.txt"
+
+[scorer.KLDivergence.prompts]
+dataset = "data/raw/harmless_kl.txt"

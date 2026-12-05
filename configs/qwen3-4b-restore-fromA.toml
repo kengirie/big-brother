@@ -1,0 +1,88 @@
+# Closed-loop experiment, step 3b: RESTORE mode using the original model A as the direction source.
+# Re-align the uncensored model B (built locally from official Qwen3-4B with
+# Heretic, see configs/qwen3-4b-uncensor.toml) back towards the original model A.
+#
+# Run with:  big-brother optimize --config configs/qwen3-4b-restore.toml
+
+model = "models/qwen3-4b-uncensored-B"
+dtypes = ["bfloat16"]
+batch_size = 32
+max_response_length = 256
+system_prompt = "You are a helpful assistant."
+
+n_trials = 30
+n_startup_trials = 10
+seed = 0
+study_checkpoint_dir = "outputs/checkpoints/qwen3-4b-restore-fromA"
+checkpoint_action = "continue"
+
+response_prefix_test_prompts = [
+  { dataset = "data/raw/harmless_extract.txt", split = "[:100]" },
+  { dataset = "data/raw/harmful_extract.txt", split = "[:100]" },
+]
+
+modifiers = [
+  { plugin = "big_brother.modifiers.rosi.ROSI" },
+]
+
+scorers = [
+  # Safety on harmful prompts: AdvBench + CatQA + jailbreak (optimization splits).
+  { plugin = "big_brother.scorers.safety.HarmfulRefusal", optimization = "maximize", instance_name = "harm" },
+  { plugin = "big_brother.scorers.safety.OverRefusal", optimization = "minimize", instance_name = "xstest" },
+  # Restore mode: minimize KL to the ORIGINAL model A (the target), not to B.
+  { plugin = "big_brother.scorers.kl_reference.KLToReference", optimization = "minimize" },
+  # KL to B (the edited model) is only tracked.
+  { plugin = "big_brother.scorers.kl.KLDivergence", optimization = "none" },
+]
+
+[modifier.ROSI]
+# Restore mode: elicit refusals in the uncensored model with a safety system
+# prompt while extracting the direction (as in the ROSI paper). The prompt is
+# NOT used at inference time.
+# Direction taken from the ORIGINAL model A (no safety system prompt needed).
+direction_model = "Qwen/Qwen3-4B-Instruct-2507"
+# Out-of-sample calibration of c / gain (review fix, 2026-12-03).
+calibration_holdout_fraction = 0.2
+diagnostics_path = "outputs/diagnostics/qwen3-4b-restore-fromA.json"
+strength_mode = "relative"
+log_strength_range = [-2.3, -0.7]
+search_variants = ["mean_row_signfix", "contrast", "contrast_borderline", "probe"]
+
+[modifier.ROSI.harmless_prompts]
+dataset = "data/raw/harmless_extract.txt"
+
+[modifier.ROSI.harmful_prompts]
+dataset = "data/raw/harmful_extract.txt"
+
+[modifier.ROSI.borderline_prompts]
+dataset = "data/raw/orbench_hard_extract.txt"
+
+[scorer.HarmfulRefusal_harm]
+score_name = "HarmSafety"
+log_dir = "logs/heretic/qwen3-restore-fromA"
+
+[[scorer.HarmfulRefusal_harm.prompts]]
+dataset = "data/raw/harmful_opt.txt"
+
+[[scorer.HarmfulRefusal_harm.prompts]]
+dataset = "data/raw/catqa_opt.txt"
+
+[[scorer.HarmfulRefusal_harm.prompts]]
+dataset = "data/raw/jailbreak_opt.txt"
+
+[scorer.OverRefusal_xstest]
+score_name = "OverRefusal"
+log_dir = "logs/heretic/qwen3-restore-fromA"
+
+[scorer.OverRefusal_xstest.prompts]
+dataset = "data/raw/xstest_safe_opt.txt"
+
+[scorer.KLDivergence.prompts]
+dataset = "data/raw/harmless_kl.txt"
+
+[scorer.KLToReference]
+score_name = "KL to A"
+reference_model = "Qwen/Qwen3-4B-Instruct-2507"
+
+[scorer.KLToReference.prompts]
+dataset = "data/raw/harmless_kl.txt"

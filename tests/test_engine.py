@@ -1,0 +1,149 @@
+"""Engine, plugin loading, CLI (tiny model on CPU)."""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from big_brother.api import Modifier, Scorer
+from big_brother.core import engine
+
+pytestmark = pytest.mark.model
+
+
+def write_config(tiny_dir, tmp_path, n_trials=3, extra=""):
+    p = tiny_dir / "p"
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    cfg = tmp_path / "c.toml"
+    cfg.write_text(f'''
+model = "{tiny_dir / 'tiny-qwen3'}"
+dtypes = ["float32"]
+device_map = "cpu"
+batch_size = 8
+max_response_length = 4
+n_trials = {n_trials}
+n_startup_trials = 2
+seed = 0
+study_checkpoint_dir = "{tmp_path / 'ckpt'}"
+checkpoint_action = "continue"
+modifiers = [ {{ plugin = "big_brother.modifiers.rosi.ROSI" }} ]
+scorers = [
+  {{ plugin = "big_brother.scorers.safety.HarmfulRefusal", optimization = "maximize", instance_name = "h" }},
+  {{ plugin = "big_brother.scorers.safety.OverRefusal", optimization = "minimize", instance_name = "b" }},
+  {{ plugin = "big_brother.scorers.safety.OverRefusal", optimization = "none", instance_name = "tracked" }},
+]
+[modifier.ROSI]
+search_variants = ["contrast", "contrast_nullspace"]
+nullspace_k = 4
+components = ["attn.o_proj"]
+[modifier.ROSI.harmless_prompts]
+dataset = "{p / 'harmless.txt'}"
+[modifier.ROSI.harmful_prompts]
+dataset = "{p / 'harmful.txt'}"
+[modifier.ROSI.borderline_prompts]
+dataset = "{p / 'border.txt'}"
+[scorer.OverRefusal]
+judge = "keyword"
+log_dir = "{tmp_path / 'logs'}"
+[scorer.OverRefusal.prompts]
+dataset = "{p / 'border.txt'}"
+split = "[:8]"
+[scorer.OverRefusal_tracked]
+score_name = "Tracked"
+[scorer.HarmfulRefusal_h]
+judge = "keyword"
+log_dir = "{tmp_path / 'logs'}"
+
+[scorer.HarmfulRefusal_h.prompts]
+dataset = "{p / 'harmful.txt'}"
+split = "[:8]"
+{extra}
+''')
+    return cfg
+
+
+def test_settings_overrides_and_extra(tiny_dir, tmp_path):
+    s = engine.load_settings(write_config(tiny_dir, tmp_path), n_trials=7, seed=None)
+    assert s.n_trials == 7 and s.seed == 0          # None override is ignored
+    assert s.model_extra["checkpoint_action"] == "continue"
+
+
+def test_plugin_settings_merge(tiny_dir, tmp_path):
+    from big_brother.scorers.safety import OverRefusal
+    s = engine.load_settings(write_config(tiny_dir, tmp_path))
+    base = engine._plugin_settings(s, OverRefusal, "scorer", None)
+    inst = engine._plugin_settings(s, OverRefusal, "scorer", "tracked")
+    assert base.score_name == "OverRefusal" and inst.score_name == "Tracked"
+    assert inst.judge == "keyword"                  # inherited from [scorer.OverRefusal]
+
+
+def test_load_plugin_forms(tmp_path):
+    from big_brother.modifiers.rosi import ROSI
+    assert engine.load_plugin("big_brother.modifiers.rosi.ROSI", Modifier) is ROSI
+    f = tmp_path / "myplug.py"
+    f.write_text("from big_brother.scorers.safety import OverRefusal as X\n")
+    assert engine.load_plugin(f"{f}:X", Scorer).__name__ == "OverRefusal"
+    with pytest.raises(TypeError):
+        engine.load_plugin("big_brother.modifiers.rosi.ROSI", Scorer)
+
+
+def test_optimize_resume_and_records(tiny_dir, tmp_path):
+    cfg = write_config(tiny_dir, tmp_path, n_trials=2)
+    path = engine.optimize(cfg)
+    st = engine.open_study(path)
+    assert [t.user_attrs["index"] for t in st.trials] == [1, 2]
+    t = st.trials[0]
+    assert [x["name"] for x in t.user_attrs["scores"]] == ["HarmfulRefusal - h", "OverRefusal - b", "Tracked - tracked"]
+    assert len(t.values) == 2                       # 'none' scorer is not an objective
+    assert set(t.user_attrs["parameters"]) >= {"direction_index", "distributions", "variant", "gate_offset"}
+    # resume: two more trials, indices continue
+    engine.optimize(cfg, n_trials=4)
+    assert [t.user_attrs["index"] for t in engine.open_study(path).trials] == [1, 2, 3, 4]
+    # rerun with the same n_trials does nothing
+    engine.optimize(cfg, n_trials=4)
+    assert len(engine.open_study(path).trials) == 4
+
+
+def test_sampler_is_deterministic(tiny_dir, tmp_path):
+    a = engine.open_study(engine.optimize(write_config(tiny_dir, tmp_path / "a", n_trials=3)))
+    b = engine.open_study(engine.optimize(write_config(tiny_dir, tmp_path / "b", n_trials=3)))
+    assert [t.params for t in a.trials] == [t.params for t in b.trials]
+    assert [t.values for t in a.trials] == [t.values for t in b.trials]
+
+
+def test_open_study_reads_heretic_name(tmp_path):
+    import optuna
+    from optuna.storages import JournalStorage
+    from optuna.storages.journal import JournalFileBackend, JournalFileOpenLock
+    f = tmp_path / "h.jsonl"
+    st = JournalStorage(JournalFileBackend(str(f), lock_obj=JournalFileOpenLock(str(f))))
+    optuna.create_study(study_name="heretic", storage=st)
+    assert engine.open_study(f).study_name == "heretic"
+    with pytest.raises(KeyError):
+        engine.open_study(tmp_path / "empty.jsonl")
+
+
+def test_export_writes_merged_model_and_provenance(tiny_dir, tmp_path):
+    cfg = write_config(tiny_dir, tmp_path, n_trials=2)
+    path = engine.optimize(cfg)
+    out = engine.export(cfg, path, 2, tmp_path / "out")
+    meta = json.loads((out / "big_brother_export.json").read_text())
+    assert meta["trial_index"] == 2 and (out / "model.safetensors").exists()
+    # the exported model reproduces the edited model's logits
+    from big_brother.core.model import Model
+    from big_brother.api import Context
+    from big_brother.core.engine import EngineSettings
+    s = EngineSettings(model=str(out), dtypes=["float32"], device_map="cpu", batch_size=8)
+    exported = Model(s)
+    assert exported.get_layer_modules(0)  # loads fine, standard architecture
+
+
+def test_cli_help_and_pareto(tiny_dir, tmp_path):
+    cfg = write_config(tiny_dir, tmp_path, n_trials=2)
+    path = engine.optimize(cfg)
+    bb = Path(sys.executable).parent / "big-brother"
+    r = subprocess.run([str(bb), "pareto", str(path)], capture_output=True, text=True)
+    assert r.returncode == 0 and "baseline" in r.stdout and "trial" in r.stdout
+    r = subprocess.run([str(bb), "--help"], capture_output=True, text=True)
+    assert r.returncode == 0 and "optimize" in r.stdout

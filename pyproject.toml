@@ -1,0 +1,53 @@
+[project]
+name = "bigbrother-llm"
+version = "0.1.0.dev0"
+description = "Automatic, over-refusal-aware safety amplification for open-weight LLMs (gated rank-one safety injection)."
+readme = "README.md"
+license = "AGPL-3.0-or-later"
+requires-python = ">=3.11"
+dependencies = [
+  "torch>=2.6",
+  "transformers>=5.0",
+  "peft>=0.13",
+  "optuna>=4.0",
+  "datasets",
+  "accelerate",
+  "pydantic>=2",
+]
+
+[project.optional-dependencies]
+# Optional: run the same plugins inside Heretic (e.g. for closed-loop experiments).
+heretic = ["heretic-llm>=2.1,<2.2"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/big_brother"]
+
+[project.scripts]
+big-brother = "big_brother.cli:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+norecursedirs = ["legacy"]
+markers = ["model: tests that load the tiny model (CPU)"]
+
+[tool.mutmut]
+source_paths = ["src/big_brother/"]
+# Mutate the logic modules; skip thin glue / heavy model plumbing for runtime reasons
+# (core/model.py is covered by bit-exact parity tests against Heretic instead).
+do_not_mutate = ["src/big_brother/__init__.py", "src/big_brother/cli.py", "src/big_brother/harness.py",
+                 "src/big_brother/core/model.py", "src/big_brother/api.py", "src/big_brother/compat.py",
+                 "src/big_brother/core/loading.py", "src/big_brother/core/engine.py",
+                 "src/big_brother/scorers/kl.py", "src/big_brother/scorers/kl_reference.py"]
+also_copy = ["data/raw/official/", "configs/"]
+pytest_add_cli_args = ["-p", "no:randomly", "-q", "-x"]
+# Run 1 (fast): only the model-free unit tests are used to kill mutants.
+# Run 2 (slow): also the tiny-model tests (ROSI init/suggest/modify, judge init).
+pytest_add_cli_args_test_selection = ["tests/test_rosi_model.py", "tests/test_review_fixes.py",
+                                      "tests/test_gaps.py", "tests/test_rosi_math.py", "tests/test_mutation_gaps.py",
+                                      "tests/test_scorers.py", "tests/test_mutation_gaps_model.py"]
+mutate_only_covered_lines = false
+process_isolation = "spawn"

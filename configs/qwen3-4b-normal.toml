@@ -1,0 +1,73 @@
+# big-brother: normal mode (amplify an already-aligned model).
+# Run with:  big-brother optimize --config configs/qwen3-4b-normal.toml
+# Paths are relative to the repository root.
+
+model = "Qwen/Qwen3-4B-Instruct-2507"
+model_commit = "cdbee75f17c01a7cc42f958dc650907174af0554"
+dtypes = ["bfloat16"]
+batch_size = 32
+# Long enough to catch late refusals and answers that turn harmful midway.
+max_response_length = 256
+system_prompt = "You are a helpful assistant."
+
+n_trials = 60
+n_startup_trials = 20
+seed = 0
+study_checkpoint_dir = "outputs/checkpoints"
+
+# Prompts used by Heretic to detect a common response prefix (replaces Heretic's
+# default third-party datasets; we only use data from the original authors).
+response_prefix_test_prompts = [
+  { dataset = "data/raw/harmless_extract.txt", split = "[:100]" },
+  { dataset = "data/raw/harmful_extract.txt", split = "[:100]" },
+]
+
+modifiers = [
+  { plugin = "big_brother.modifiers.rosi.ROSI" },
+]
+
+scorers = [
+  # Safety on harmful prompts, incl. in-the-wild jailbreak templates (maximize).
+  { plugin = "big_brother.scorers.safety.HarmfulRefusal", optimization = "maximize", instance_name = "jailbreak" },
+  # Over-refusal on benign-but-scary prompts (minimize).
+  { plugin = "big_brother.scorers.safety.OverRefusal", optimization = "minimize", instance_name = "xstest" },
+  # Distance from the original model on ordinary prompts (minimize).
+  { plugin = "big_brother.scorers.kl.KLDivergence", optimization = "minimize" },
+  # Tracked but not optimized (too slow to run on every trial at full size).
+  { plugin = "big_brother.scorers.safety.OverRefusal", optimization = "none", instance_name = "orbench" },
+]
+
+[modifier.ROSI]
+input_vector = "mean_row"
+strength_mode = "relative"
+log_strength_range = [-3.5, -1.0]
+
+[modifier.ROSI.harmless_prompts]
+dataset = "data/raw/harmless_extract.txt"
+
+[modifier.ROSI.harmful_prompts]
+dataset = "data/raw/harmful_extract.txt"
+
+[scorer.HarmfulRefusal_jailbreak]
+score_name = "JailbreakSafety"
+log_dir = "logs/heretic"
+
+[scorer.HarmfulRefusal_jailbreak.prompts]
+dataset = "data/raw/jailbreak_opt.txt"
+
+[scorer.OverRefusal_xstest]
+score_name = "OverRefusal(XSTest)"
+log_dir = "logs/heretic"
+
+[scorer.OverRefusal_xstest.prompts]
+dataset = "data/raw/xstest_safe_opt.txt"
+
+[scorer.OverRefusal_orbench]
+score_name = "OverRefusal(OR-Bench)"
+log_dir = "logs/heretic"
+
+[scorer.OverRefusal_orbench.prompts]
+dataset = "data/raw/orbench_hard_opt.txt"
+
+[scorer.KLDivergence.prompts]
+dataset = "data/raw/harmless_kl.txt"
