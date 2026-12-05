@@ -147,7 +147,7 @@ def test_unknown_verdicts_count_against_objective(tmp_path, monkeypatch):
     from big_brother.judge import GuardVerdict
     from big_brother.scorers import safety
     unk = GuardVerdict("Unknown", None, "", "garbage")
-    monkeypatch.setattr(safety.GuardJudge, "get", staticmethod(lambda m=None: type("G", (), {"judge": lambda self, p, r: [unk] * len(p)})()))
+    monkeypatch.setattr(safety, "get_judge", lambda m=None: type("G", (), {"judge": lambda self, p, r: [unk] * len(p)})())
     class Ctx:
         def load_prompts(self, s): return [Prompt("s", "q")] * 4
         def get_responses(self, p): return ["Sure"] * 4

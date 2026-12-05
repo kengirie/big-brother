@@ -101,6 +101,10 @@ big-brother evaluate --config configs/smollm3-v3-seed0.toml \
 #    0.6B and 4B), --harmful/--benign SET,SET (files in data/raw/), --gsm-n N,
 #    --reference-model ID, --allow-config-mismatch (the config must match the study's by default)
 big-brother stats --tag smollm3-v3   # recompute the statistics from the logs
+# second-family judge on the existing logs (no regeneration). Granite Guardian has no refusal
+# detector, so it rates the harmful sets only; Qwen3Guard-Gen still rates over-refusal.
+big-brother rejudge --tag smollm3-v3 \
+    --judge ibm-granite/granite-guardian-3.1-2b@81145486e85c6c82c01e759c0356d9d6da4d21a5=gg2b
 
 # 5. model card / safety report for the chosen configuration (numbers only, with limitations)
 big-brother report --results outputs/final/smollm3-v3.json --label smollm3-v3-seed0_trial11 \

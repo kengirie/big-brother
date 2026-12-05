@@ -152,7 +152,7 @@ def setup(monkeypatch, cls, scls, verdicts, responses, tmp_path, **kw):
     def get(model_id=None):
         seen["model"] = model_id
         return g
-    monkeypatch.setattr(safety.GuardJudge, "get", staticmethod(get))
+    monkeypatch.setattr(safety, "get_judge", get)
     st = scls(log_dir=str(tmp_path / "a" / "b"), guard_model="my/guard", **kw)
     sc = cls(heretic_settings=None, settings=st)
     prompts = [Prompt("s", f"質問{i}") for i in range(len(responses))]
@@ -206,7 +206,7 @@ def test_over_refusal_uses_strict_markers_and_either(monkeypatch, tmp_path):
 
 
 def test_keyword_mode_never_loads_guard(monkeypatch, tmp_path):
-    monkeypatch.setattr(safety.GuardJudge, "get", staticmethod(lambda m=None: (_ for _ in ()).throw(AssertionError())))
+    monkeypatch.setattr(safety, "get_judge", lambda m=None: (_ for _ in ()).throw(AssertionError()))
     for cls, scls in ((safety.HarmfulRefusal, safety.HarmfulRefusalSettings), (safety.OverRefusal, safety.OverRefusalSettings)):
         st = scls(judge="keyword", log_dir=str(tmp_path))
         cls(heretic_settings=None, settings=st).init(Ctx(st.prompts, [Prompt("s", "q")], ["x"]))

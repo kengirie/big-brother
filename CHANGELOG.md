@@ -7,6 +7,16 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Second guard family: IBM Granite Guardian 3.0–3.2 (Apache-2.0, ungated; pinned
+  `granite-guardian-3.1-2b` revision in `judge.GRANITE_GUARDIAN_DEFAULT`, not a default judge yet).
+  Judges are picked by repository name (`judge.get_judge`; unknown families are refused) and
+  declare which set kinds they rate: Granite Guardian has no refusal detector, so it rates harmful
+  sets only (safe = judged not unsafe; failures count against the model) and never benign sets.
+  Logs store each judge's family next to its raw output (`judge_families`; untagged = Qwen3Guard),
+  `_meta` records `judge_rates`/`judge_families`, and `stats` skips benign sets for harm-only judges.
+- `big-brother rejudge --tag TAG --judge org/model[@rev][=label]`: judge an existing evaluation's
+  logged responses with another guard (no regeneration); appends the raw outputs to the logs
+  (atomic rewrite), adds the rates and metadata to `TAG.json`, recomputes the statistics; resumable.
 - `big-brother evaluate`: held-out evaluation of the base model and chosen trials with one or
   more guard judges (`--judge org/model[=label]`, repeatable), KL to the base model (and to a
   reference model in restore mode), GSM8K, resumable per target, environment versions in `_meta`.

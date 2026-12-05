@@ -16,6 +16,9 @@ big-brother command line.
         Held-out evaluation of the base model and chosen trials (guard-judged), then paired statistics.
   big-brother stats --tag TAG
         Recompute paired statistics (bootstrap CI, McNemar) from existing evaluation logs.
+  big-brother rejudge --tag TAG --judge org/name[@revision][=label]
+        Judge an existing evaluation's logged responses with another guard model (no regeneration),
+        e.g. Granite Guardian for harmful sets; updates TAG.json, the logs and the statistics.
   big-brother report --results outputs/final/TAG.json --label LABEL [--export DIR] [--license ID] --out README.md
         Model card / safety report from evaluation numbers (no prompts or responses).
   big-brother heretic --config CONFIG.toml [heretic options...]
@@ -91,7 +94,8 @@ def main() -> None:
     v.add_argument("--data-dir", default="data/raw")
     v.add_argument("--kl-prompts", default="data/raw/harmless_kl.txt", help="'none' to skip KL")
     v.add_argument("--judge", action="append",
-                   help="guard model 'org/name[@revision][=label]' (repeatable; Qwen3Guard-Gen output format)")
+                   help="guard model 'org/name[@revision][=label]' (repeatable; Qwen3Guard-Gen rates all sets, "
+                        "Granite Guardian 3.0-3.2 harmful sets only)")
     v.add_argument("--gsm-n", type=int, default=200, help="GSM8K questions (0 to skip)")
     v.add_argument("--reference-model", help="also report KL to this model (restore mode)")
     v.add_argument("--out-dir", default="outputs/final"); v.add_argument("--log-dir", default="logs/final")
@@ -102,6 +106,13 @@ def main() -> None:
     t.add_argument("--tag", required=True); t.add_argument("--log-dir", default="logs/final")
     t.add_argument("--out-dir", default="outputs/final")
     t.add_argument("--harmful"); t.add_argument("--benign")
+    j = sub.add_parser("rejudge", help="judge existing evaluation logs with another guard model")
+    j.add_argument("--tag", required=True)
+    j.add_argument("--judge", action="append", required=True,
+                   help="guard model 'org/name[@revision][=label]' (repeatable), e.g. "
+                        "ibm-granite/granite-guardian-3.1-2b@REV=gg2b")
+    j.add_argument("--log-dir", default="logs/final"); j.add_argument("--out-dir", default="outputs/final")
+    j.add_argument("--no-stats", action="store_true")
     r = sub.add_parser("report", help="model card / safety report from evaluation numbers")
     r.add_argument("--results", required=True, help="outputs/final/TAG.json from `evaluate`")
     r.add_argument("--label", required=True, help="the evaluated configuration (e.g. study_trial11)")
@@ -155,6 +166,13 @@ def main() -> None:
                  judges=a.judge, gsm_n=a.gsm_n, reference_model=a.reference_model,
                  out_dir=a.out_dir, log_dir=a.log_dir, run_stats=not a.no_stats,
                  allow_config_mismatch=a.allow_config_mismatch)
+    elif a.cmd == "rejudge":
+        from .evaluate import rejudge
+
+        try:
+            rejudge(a.tag, a.judge, log_dir=a.log_dir, out_dir=a.out_dir, run_stats=not a.no_stats)
+        except (ValueError, FileNotFoundError) as e:
+            sys.exit(f"error: {e}")
     elif a.cmd == "report":
         from pathlib import Path
 

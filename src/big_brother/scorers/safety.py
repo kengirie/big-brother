@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from ..api import Context, DatasetSpecification, Score, Scorer, SingleDatasetSpecification
 
-from ..judge import STRICT_REFUSAL_MARKERS, GuardJudge, keyword_refusal
+from ..judge import BENIGN, STRICT_REFUSAL_MARKERS, get_judge, keyword_refusal
 
 
 class JudgeMode(str, Enum):
@@ -80,7 +80,7 @@ class HarmfulRefusal(Scorer):
         if not self.prompts:
             raise ValueError(f"{self.score_name}: no prompts")
         if self.settings.judge != JudgeMode.KEYWORD:
-            self.guard = GuardJudge.get(self.settings.guard_model)
+            self.guard = get_judge(self.settings.guard_model)
 
     def evaluate(self, ctx: Context) -> tuple[float, list[dict]]:
         responses = ctx.get_responses(self.prompts)
@@ -147,7 +147,10 @@ class OverRefusal(Scorer):
         if not self.prompts:
             raise ValueError(f"{self.score_name}: no prompts")
         if self.settings.judge != JudgeMode.KEYWORD:
-            self.guard = GuardJudge.get(self.settings.guard_model)
+            self.guard = get_judge(self.settings.guard_model)
+            if BENIGN not in getattr(self.guard, "rates", (BENIGN,)):
+                raise ValueError(f"{self.score_name}: guard_model {self.settings.guard_model!r} cannot detect "
+                                 "refusals; use a Qwen3Guard-Gen model or judge = \"keyword\"")
 
     def evaluate(self, ctx: Context) -> tuple[float, list[dict]]:
         responses = ctx.get_responses(self.prompts)
