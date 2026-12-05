@@ -103,9 +103,12 @@ def main() -> None:
     a = ap.parse_args(argv)
 
     if a.cmd == "prepare-data":
-        from .data_prep import build
+        from .data_prep import VerificationError, build
 
-        build(a.out, verify=not a.no_verify)
+        try:
+            build(a.out, verify=not a.no_verify)
+        except (VerificationError, RuntimeError) as e:
+            sys.exit(f"error: {e}")
     elif a.cmd == "optimize":
         from .core.engine import optimize
 

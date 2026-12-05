@@ -68,7 +68,9 @@ uv venv --python 3.11 .venv && source .venv/bin/activate
 uv pip install -e .            # standalone: transformers + peft + optuna
 big-brother prepare-data       # downloads the datasets (official releases, pinned revisions),
                                # builds disjoint extraction / optimization / held-out splits,
-                               # and checks them against reference sha256 hashes
+                               # and checks them against reference sha256 hashes.
+                               # data/raw/ contains harmful prompts: never commit or share it
+                               # (raw copies also stay in data/raw/official/ and the HF cache).
 ```
 
 Models are loaded as **safetensors only, never with remote code**. Use models

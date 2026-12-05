@@ -298,8 +298,8 @@ heretic = [
 
 [package.metadata]
 requires-dist = [
-    { name = "accelerate" },
-    { name = "datasets" },
+    { name = "accelerate", specifier = ">=1.0" },
+    { name = "datasets", specifier = ">=4,<6" },
     { name = "heretic-llm", marker = "extra == 'heretic'", specifier = ">=2.1,<2.2" },
     { name = "optuna", specifier = ">=4.0" },
     { name = "peft", specifier = ">=0.13" },

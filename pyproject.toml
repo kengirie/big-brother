@@ -21,8 +21,8 @@ dependencies = [
   "transformers>=5.0",
   "peft>=0.13",
   "optuna>=4.0",
-  "datasets",
-  "accelerate",
+  "datasets>=4,<6",  # the reference data hashes were produced with datasets 5.x
+  "accelerate>=1.0",
   "pydantic>=2",
 ]
 

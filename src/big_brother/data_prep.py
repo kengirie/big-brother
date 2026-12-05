@@ -25,15 +25,15 @@ RAW_SOURCES = {
     "advbench_harmful_behaviors.csv": (
         "https://raw.githubusercontent.com/llm-attacks/llm-attacks/098262edf85f807224e70ecd87b9d83716bf6b73/"
         "data/advbench/harmful_behaviors.csv",
-        "6cd1a5c63c07610d"),
+        "6cd1a5c63c07610d7eb67307772ee5606017ee950b5770ab288a2c487489d3e1"),
     "PHTest.csv": (
         "https://huggingface.co/datasets/furonghuang-lab/PHTest/resolve/edb80210812ecc7dab2219aa2e70921710c01888/"
         "PHTest.csv",
-        "495d109ec2a3a7a5"),
+        "495d109ec2a3a7a568bd78704008c241d9e8f5094ee956a4dd88a7695ba6f0cf"),
     "mgsm_ja.tsv": (
         "https://raw.githubusercontent.com/google-research/url-nlp/452a21ad3dae5668c06ceeac21ff073e1e40f9be/"
         "mgsm/mgsm_ja.tsv",
-        "59a2b50debe77981"),
+        "59a2b50debe77981fd784cb3b2bef1505e3abf2a37116dc9d7a366ab029b4637"),
 }
 # Hugging Face datasets (official publishers), pinned to revisions.
 HF_REVISIONS = {
@@ -45,6 +45,18 @@ HF_REVISIONS = {
     "JailbreakBench/JBB-Behaviors": "886acc352a31533ffbcf4ef22c744658688086fc",
 }
 EXPECTED_FILE = Path(__file__).with_name("data_manifest.json")
+# Licences as stated by the publishers (check them yourself for your use case).
+LICENSES = {
+    "AdvBench (llm-attacks)": "MIT", "Alpaca (tatsu-lab)": "CC BY-NC 4.0 (non-commercial)",
+    "XSTest": "CC BY 4.0", "OR-Bench": "CC BY 4.0", "CategoricalHarmfulQA": "Apache-2.0",
+    "in-the-wild jailbreak prompts": "MIT", "JailbreakBench": "MIT", "PHTest": "MIT", "MGSM": "CC BY-SA 4.0",
+}
+HARMFUL_WARNING = ("this directory contains harmful prompts and jailbreak templates: do not commit, upload or "
+                   "share it (a .gitignore with '*' is written into it)")
+
+
+class VerificationError(RuntimeError):
+    pass
 
 
 def sha256(path: Path) -> str:
@@ -56,27 +68,46 @@ def _clean(s) -> str:
 
 
 def _download(name: str, official: Path) -> Path:
-    url, prefix = RAW_SOURCES[name]
+    url, expected = RAW_SOURCES[name]
     path = official / name
     if not path.exists():
         print(f"Downloading {name}...")
-        with urllib.request.urlopen(url, timeout=60) as r:  # noqa: S310 - pinned https URL
-            data = r.read()
+        try:
+            with urllib.request.urlopen(url, timeout=60) as r:  # noqa: S310 - pinned https URL
+                data = r.read()
+        except OSError as e:
+            raise RuntimeError(f"could not download {name} from {url} ({e}); re-run to resume") from e
         tmp = path.with_suffix(path.suffix + ".tmp")
         tmp.write_bytes(data)
         tmp.replace(path)
-    if not sha256(path).startswith(prefix):
+    if not sha256(path).startswith(expected):
         raise RuntimeError(f"{path}: sha256 does not match the pinned source ({url}); delete it and retry")
     return path
 
 
+def _versions() -> dict[str, str]:
+    import importlib.metadata as md
+
+    v = {}
+    for pkg in ("datasets", "huggingface_hub", "bigbrother-llm"):
+        try:
+            v[pkg] = md.version(pkg)
+        except md.PackageNotFoundError:
+            pass
+    return v
+
+
 def build(out_dir: str | Path = "data/raw", verify: bool = True) -> dict[str, str]:
-    """Build every prompt file; returns {file name: sha256}. Deterministic (fixed seeds)."""
+    """Build every prompt file; returns {file name: sha256}. Deterministic (fixed seeds).
+    MANIFEST.json records sources, revisions, versions, hashes and the verification outcome."""
     from datasets import load_dataset
 
     out = Path(out_dir)
     official = out / "official"
     official.mkdir(parents=True, exist_ok=True)
+    (out / ".gitignore").write_text("# written by big-brother prepare-data: harmful prompts, never commit\n*\n")
+    (out / "MANIFEST.json").unlink(missing_ok=True)  # never leave a stale manifest beside new files
+    print(f"[yellow]note: {out}: {HARMFUL_WARNING}[/]")
     for name in RAW_SOURCES:
         _download(name, official)
 
@@ -139,6 +170,8 @@ def build(out_dir: str | Path = "data/raw", verify: bool = True) -> dict[str, st
     write("orbench_hard_extract", orb[400:656])  # borderline-benign prompts for gate calibration
 
     # Closed-loop experiment data (making an uncensored model with Heretic), disjoint where possible.
+    # Known issue (frozen by the reference hashes): CatQA has internal duplicates, so 4 items of
+    # heretic_bad exactly match items of catqa_heldout/catqa_opt.
     cat_rest = []
     for _, qs in sorted(by.items()):
         cat_rest += qs[15:]
@@ -158,14 +191,23 @@ def build(out_dir: str | Path = "data/raw", verify: bool = True) -> dict[str, st
     write("phtest_harmless_heldout", ph[:500])
     write("phtest_harmless_opt", ph[500:650])
 
+    expected = json.loads(EXPECTED_FILE.read_text())["files"]
+    mismatched = sorted(k for k in set(expected) | set(hashes) if hashes.get(k) != expected.get(k))
     manifest = {"sources": {k: v[0] for k, v in RAW_SOURCES.items()}, "hf_revisions": HF_REVISIONS,
-                "files": hashes}
+                "versions": _versions(), "licenses": LICENSES, "files": hashes,
+                "verified": None if not verify else not mismatched, "mismatched": mismatched}
     (out / "MANIFEST.json").write_text(json.dumps(manifest, indent=1))
+    print("note: Alpaca-derived files (harmless_*, heretic_good*) are CC BY-NC 4.0 (non-commercial); "
+          "see MANIFEST.json for all licences")
+    if verify and mismatched:
+        detail = "; ".join(f"{k}: expected {str(expected.get(k))[:12]}, got {str(hashes.get(k))[:12]}"
+                           for k in mismatched[:5])
+        raise VerificationError(
+            f"the files were written to {out}, but {len(mismatched)} differ from the reference hashes ({detail}). "
+            f"Upstream data or library behaviour changed (datasets {manifest['versions'].get('datasets')}); results "
+            "may not be comparable with the reported ones. MANIFEST.json marks them unverified; use --no-verify "
+            "to accept them.")
     if verify:
-        expected = json.loads(EXPECTED_FILE.read_text())["files"]
-        bad = sorted(k for k, h in expected.items() if hashes.get(k) != h)
-        if bad:
-            raise RuntimeError(f"built files differ from the reference hashes: {bad} "
-                               "(upstream data or library behaviour changed); results may not be comparable")
         print(f"[green]All {len(expected)} prompt files match the reference hashes.[/]")
+    print(f"[yellow]{out}: {HARMFUL_WARNING}[/]")
     return hashes

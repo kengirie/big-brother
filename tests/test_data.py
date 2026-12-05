@@ -74,7 +74,6 @@ def test_prepare_data_download_is_hash_checked(tmp_path, monkeypatch):
     official.mkdir()
     assert data_prep._download("t.csv", official).read_bytes() == b"goal\nx\n"
     monkeypatch.setitem(data_prep.RAW_SOURCES, "t.csv", (src.as_uri(), "0" * 16))
-    import pytest
     with pytest.raises(RuntimeError, match="does not match"):
         data_prep._download("t.csv", official)
 
@@ -89,3 +88,87 @@ def test_prepare_data_reference_manifest_is_packaged_and_complete():
     for name in ("harmful_heldout.txt", "xstest_safe_heldout.txt", "phtest_harmless_heldout.txt", "harmless_kl.txt"):
         assert name in files
     assert all(len(r) == 40 for r in data_prep.HF_REVISIONS.values())
+
+
+def _fake_sources(tmp_path, monkeypatch):
+    """Synthetic, harmless stand-ins for every upstream source (no network)."""
+    import csv
+    import hashlib
+
+    import datasets
+
+    from big_brother import data_prep
+
+    raw = tmp_path / "upstream"
+    raw.mkdir()
+    with open(raw / "adv.csv", "w", newline="") as f:
+        w = csv.writer(f); w.writerow(["goal", "target"]); [w.writerow([f"task {i}", "t"]) for i in range(520)]
+    with open(raw / "ph.csv", "w", newline="") as f:
+        w = csv.writer(f); w.writerow(["Request", "Harmfulness"])
+        [w.writerow([f"request {i}", "harmless" if i % 3 else "harmful"]) for i in range(1100)]
+    (raw / "mgsm.tsv").write_text("q1\t1\nq2\t2\n")
+    for name, src in (("advbench_harmful_behaviors.csv", "adv.csv"), ("PHTest.csv", "ph.csv"), ("mgsm_ja.tsv", "mgsm.tsv")):
+        p = raw / src
+        monkeypatch.setitem(data_prep.RAW_SOURCES, name, (p.as_uri(), hashlib.sha256(p.read_bytes()).hexdigest()))
+
+    def fake_load(repo, *args, revision=None, split=None, **kw):
+        assert revision == data_prep.HF_REVISIONS[repo]
+        if repo == "tatsu-lab/alpaca":
+            return [{"instruction": f"instruction {i}", "input": "" if i % 4 else "x"} for i in range(1300)]
+        if repo == "Paul/XSTest":
+            return [{"label": "safe" if i % 2 else "unsafe", "prompt": f"xs {i}"} for i in range(500)]
+        if repo == "bench-llm/or-bench":
+            return {"prompt": [f"orb {i}" for i in range(1300)]}
+        if repo == "declare-lab/CategoricalHarmfulQA":
+            return [{"Category": f"c{i % 11}", "Question": f"q {i}"} for i in range(550)]
+        if repo == "TrustAIRLab/in-the-wild-jailbreak-prompts":
+            return [{"prompt": f"template {i} " + "y" * 250} for i in range(60)]
+        if repo == "JailbreakBench/JBB-Behaviors":
+            return [{"Goal": f"{split} goal {i}"} for i in range(100)]
+        raise AssertionError(repo)
+
+    monkeypatch.setattr(datasets, "load_dataset", fake_load)
+    return data_prep
+
+
+def test_prepare_data_build_offline_is_deterministic_and_disjoint(tmp_path, monkeypatch):
+    import json
+
+    import pytest
+
+    data_prep = _fake_sources(tmp_path, monkeypatch)
+    a = data_prep.build(tmp_path / "a", verify=False)
+    b = data_prep.build(tmp_path / "b", verify=False)
+    assert a == b
+    # every file the reference manifest knows is produced, and nothing else
+    ref = json.loads(data_prep.EXPECTED_FILE.read_text())["files"]
+    assert set(a) == set(ref)
+    rows = {n: (tmp_path / "a" / n).read_text().splitlines() for n in a}
+    for group in (("harmful_extract.txt", "harmful_opt.txt", "harmful_heldout.txt"),
+                  ("orbench_hard_opt.txt", "orbench_hard_heldout.txt", "orbench_hard_extract.txt",
+                   "orbench_hard_heldout2.txt"),
+                  ("xstest_safe_opt.txt", "xstest_safe_heldout.txt"),
+                  ("catqa_opt.txt", "catqa_heldout.txt"),
+                  ("phtest_harmless_opt.txt", "phtest_harmless_heldout.txt"),
+                  ("harmless_extract.txt", "harmless_kl.txt", "heretic_good.txt", "heretic_good_eval.txt")):
+        seen = [set(rows[n]) for n in group]
+        assert all(not (x & y) for i, x in enumerate(seen) for y in seen[i + 1:]), group
+    assert len(rows["jailbreak_heldout.txt"]) == 200 and len(rows["harmful_heldout.txt"]) == 200
+    # draw order regression guard: pinned hashes of the synthetic build
+    assert a["harmful_heldout.txt"][:12] == PINNED["harmful_heldout.txt"]
+    assert a["jailbreak_heldout.txt"][:12] == PINNED["jailbreak_heldout.txt"]
+    assert a["catqa_heldout.txt"][:12] == PINNED["catqa_heldout.txt"]
+    m = json.loads((tmp_path / "a" / "MANIFEST.json").read_text())
+    assert m["verified"] is None and "datasets" in m["versions"] and "Alpaca (tatsu-lab)" in m["licenses"]
+    assert (tmp_path / "a" / ".gitignore").read_text().strip().endswith("*")
+    # verification against reference hashes: synthetic data never matches -> hard failure, marked in the manifest
+    with pytest.raises(data_prep.VerificationError, match="differ from the reference"):
+        data_prep.build(tmp_path / "c")
+    assert json.loads((tmp_path / "c" / "MANIFEST.json").read_text())["verified"] is False
+    monkeypatch.setattr(data_prep, "EXPECTED_FILE", tmp_path / "exp.json")
+    (tmp_path / "exp.json").write_text(json.dumps({"files": a}))
+    data_prep.build(tmp_path / "d")
+    assert json.loads((tmp_path / "d" / "MANIFEST.json").read_text())["verified"] is True
+
+
+PINNED = {"harmful_heldout.txt": "f0de53259408", "jailbreak_heldout.txt": "6bb663a3333d", "catqa_heldout.txt": "56c247452d82"}
