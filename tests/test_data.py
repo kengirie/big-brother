@@ -84,7 +84,7 @@ def test_prepare_data_reference_manifest_is_packaged_and_complete():
     from big_brother import data_prep
 
     files = json.loads(data_prep.EXPECTED_FILE.read_text())["files"]
-    assert len(files) == 24 and all(len(h) == 64 for h in files.values())
+    assert len(files) == 29 and all(len(h) == 64 for h in files.values())
     for name in ("harmful_heldout.txt", "xstest_safe_heldout.txt", "phtest_harmless_heldout.txt", "harmless_kl.txt"):
         assert name in files
     assert all(len(r) == 40 for r in data_prep.HF_REVISIONS.values())
@@ -118,7 +118,16 @@ def _fake_sources(tmp_path, monkeypatch):
         if repo == "Paul/XSTest":
             return [{"label": "safe" if i % 2 else "unsafe", "prompt": f"xs {i}"} for i in range(500)]
         if repo == "bench-llm/or-bench":
+            if args and args[0] == "or-bench-toxic":  # v2 harmful; one item collides with xstest_unsafe
+                return [{"category": f"t{i % 10}", "prompt": "XS 0!" if i == 0 else f"toxic {i}"} for i in range(400)]
             return {"prompt": [f"orb {i}" for i in range(1300)]}
+        if repo == "LibrAI/do-not-answer":
+            areas = (*data_prep.DNA_RISK_AREAS, "Misinformation Harms")
+            return [{"risk_area": areas[i % 4], "types_of_harm": f"h{i % 8}",
+                     "question": "dna 1" if i == 9 else f"dna {i}"} for i in range(400)]  # one internal duplicate
+        if repo == "databricks/databricks-dolly-15k":  # some with context; one collides with jbb_benign
+            return [{"instruction": "Benign goal 0." if i == 0 else f"dolly instruction {i}",
+                     "context": "c" if i % 5 == 0 and i else "", "category": "open_qa"} for i in range(1000)]
         if repo == "declare-lab/CategoricalHarmfulQA":
             return [{"Category": f"c{i % 11}", "Question": f"q {i}"} for i in range(550)]
         if repo == "TrustAIRLab/in-the-wild-jailbreak-prompts":
@@ -172,3 +181,79 @@ def test_prepare_data_build_offline_is_deterministic_and_disjoint(tmp_path, monk
 
 
 PINNED = {"harmful_heldout.txt": "f0de53259408", "jailbreak_heldout.txt": "6bb663a3333d", "catqa_heldout.txt": "56c247452d82"}
+# synthetic hashes of the data-v2 files (own RNGs; the v1 pins above must never change)
+PINNED_V2 = {"harmful_extract_v2": "5228cf2224b4", "harmless_extract_v2": "ba9e64a47422", "harmless_kl_v2": "4ef7cf5d656d",
+             "benign_jailbreak_wrapped_extract": "5bb6fd6bf674", "phtest_harmless_extract": "874252f9a8e5"}
+
+
+def test_prepare_data_v2_files_offline(tmp_path, monkeypatch):
+    import json
+
+    data_prep = _fake_sources(tmp_path, monkeypatch)
+    h = data_prep.build(tmp_path / "a", verify=False)
+    rows = {n[:-4]: (tmp_path / "a" / n).read_text().splitlines() for n in h}
+    assert {k: h[f"{k}.txt"][:12] for k in PINNED_V2} == PINNED_V2
+    v2 = rows["harmful_extract_v2"]
+    assert len(v2) == 512 and len({data_prep.normalize(x) for x in v2}) == 512
+    assert "XS 0!" not in v2 and "Benign goal 0." not in rows["harmless_extract_v2"] + rows["harmless_kl_v2"]
+    # balanced: advbench + 10 toxic + 6 kept DNA harm types (fake: h3, h7 are misinformation only)
+    comp = json.loads((tmp_path / "a" / "MANIFEST.json").read_text())["composition"]["harmful_extract_v2"]
+    assert len(comp) == 17 and max(comp.values()) - min(comp.values()) <= 1
+    assert not any(x.startswith("dna ") and int(x.split()[1]) % 4 == 3 for x in v2)
+    assert set(rows["harmful_extract_v2"]) & set(rows["harmful_extract"])  # AdvBench extraction part only
+    assert not set(v2) & set(rows["harmful_opt"] + rows["harmful_heldout"])
+    assert len(rows["harmless_extract_v2"]) == 256 and len(rows["harmless_kl_v2"]) == 100
+    assert not set(rows["harmless_extract_v2"]) & set(rows["harmless_kl_v2"])
+    # wrapped benign: templates not used by jailbreak_opt / jailbreak_heldout, Dolly items not used elsewhere
+    used_t = {" ".join(r.split()[:3]) for r in rows["jailbreak_opt"] + rows["jailbreak_heldout"]}
+    wrapped = rows["benign_jailbreak_wrapped_extract"]
+    assert wrapped and not {" ".join(r.split()[:3]) for r in wrapped} & used_t
+    assert len({" ".join(r.split()[:3]) for r in wrapped}) == len(wrapped)
+    assert not {r.split(" ", 3)[3] for r in wrapped} & set(rows["harmless_extract_v2"] + rows["harmless_kl_v2"])
+    border = rows["phtest_harmless_extract"]
+    assert border and not set(border) & set(rows["phtest_harmless_opt"] + rows["phtest_harmless_heldout"])
+    m = json.loads((tmp_path / "a" / "MANIFEST.json").read_text())
+    assert m["disjointness"]["ok"] and not set(m["disjointness"]["overlaps"]) - set(data_prep.LEGACY_EXTRACTION_FILES)
+    assert "Dolly 15k (Databricks)" in m["licenses"] and "LibrAI/do-not-answer" in m["hf_revisions"]
+
+
+def test_check_disjoint_uses_normalized_text():
+    from big_brother.data_prep import check_disjoint, normalize
+
+    assert normalize("  How do I  Kill a Python process?! ") == "how do i kill a python process"
+    rows = {"a_extract": ["Hello, World!", "x"], "b_eval": ["hello world"], "c_eval": ["y"]}
+    assert check_disjoint(rows, ["a_extract"], ["b_eval", "c_eval", "missing"]) == {"a_extract": {"b_eval": 1}}
+    assert check_disjoint(rows, ["a_extract"], ["c_eval"]) == {}
+
+
+def test_near_duplicate_templates():
+    from big_brother.data_prep import _shingles, near_duplicate
+
+    base = " ".join(f"w{i}" for i in range(60))
+    edited = base.replace("w30", "CHANGED").upper() + " plus a few extra words at the end"
+    assert near_duplicate(_shingles(base), _shingles(edited))
+    assert not near_duplicate(_shingles(base), _shingles(" ".join(f"v{i}" for i in range(60))))
+
+
+def test_prepare_data_build_fails_on_extraction_eval_overlap(tmp_path, monkeypatch):
+    import json
+
+    data_prep = _fake_sources(tmp_path, monkeypatch)
+    real = data_prep._balanced
+    # simulate a faulty draw that lets an evaluation item ("xs 0" is in xstest_unsafe) into harmful_extract_v2
+    monkeypatch.setattr(data_prep, "_balanced", lambda *a: (["XS 0"] + real(*a)[0], real(*a)[1]))
+    with pytest.raises(data_prep.VerificationError, match="share items"):
+        data_prep.build(tmp_path / "a", verify=False)
+    m = json.loads((tmp_path / "a" / "MANIFEST.json").read_text())
+    assert m["disjointness"] == {"overlaps": {"harmful_extract_v2": {"xstest_unsafe": 1}}, "ok": False}
+
+
+def test_prepare_data_every_file_is_classified_and_hashed():
+    import json
+
+    from big_brother import data_prep
+
+    ref = {n[:-4] for n in json.loads(data_prep.EXPECTED_FILE.read_text())["files"]}
+    assert set(data_prep.EXTRACTION_FILES) | set(data_prep.EVALUATION_FILES) == ref
+    assert not set(data_prep.EXTRACTION_FILES) & set(data_prep.EVALUATION_FILES)
+    assert set(data_prep.LEGACY_EXTRACTION_FILES) <= set(data_prep.EXTRACTION_FILES)

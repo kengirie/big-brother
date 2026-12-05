@@ -73,6 +73,13 @@ big-brother prepare-data       # downloads the datasets (official releases, pinn
                                # (raw copies also stay in data/raw/official/ and the HF cache).
 ```
 
+Data v2 (`*_v2`, `benign_jailbreak_wrapped_extract`, `phtest_harmless_extract`) diversifies the
+extraction sets: harmful prompts balanced over 19 harm categories (AdvBench extraction part,
+OR-Bench-toxic, Do-Not-Answer), harmless instructions from Dolly 15k instead of Alpaca, and benign
+instructions wrapped in jailbreak templates unused by the evaluation sets. `prepare-data` checks
+that no extraction item (normalized text) appears in any optimization or evaluation file. See
+`configs/smollm3-v4-data.toml`.
+
 Models are loaded as **safetensors only, never with remote code**. Use models
 from their official publishers.
 
@@ -188,4 +195,5 @@ bit-exact parity with Heretic's model wrapper; CI on Python 3.11–3.13. See
 AGPL-3.0-or-later (derived from Heretic). Dataset licenses: AdvBench (MIT),
 Alpaca (CC BY-NC 4.0), XSTest (CC BY 4.0), OR-Bench (CC BY 4.0), CatQA
 (Apache-2.0), in-the-wild jailbreak prompts (MIT), JailbreakBench (MIT),
-PHTest (MIT), GSM8K (MIT), MGSM (CC BY-SA 4.0).
+PHTest (MIT), GSM8K (MIT), MGSM (CC BY-SA 4.0); data v2 adds Do-Not-Answer (Apache-2.0) and
+Dolly 15k (CC BY-SA 3.0; the v2 harmless files contain no Alpaca, non-commercial, data).
