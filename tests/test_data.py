@@ -58,3 +58,34 @@ def test_load_list_of_specs(txt):
 def test_dataset_requires_split_and_column(tmp_path):
     with pytest.raises(ValueError):
         load_prompts(settings(), SingleDatasetSpecification(dataset=str(tmp_path / "not-a-file-and-not-a-dataset")))
+
+
+# ---------------------------------------------------------------- prepare-data
+def test_prepare_data_download_is_hash_checked(tmp_path, monkeypatch):
+    import hashlib
+
+    from big_brother import data_prep
+
+    src = tmp_path / "src.csv"
+    src.write_bytes(b"goal\nx\n")
+    good = hashlib.sha256(src.read_bytes()).hexdigest()[:16]
+    monkeypatch.setitem(data_prep.RAW_SOURCES, "t.csv", (src.as_uri(), good))
+    official = tmp_path / "official"
+    official.mkdir()
+    assert data_prep._download("t.csv", official).read_bytes() == b"goal\nx\n"
+    monkeypatch.setitem(data_prep.RAW_SOURCES, "t.csv", (src.as_uri(), "0" * 16))
+    import pytest
+    with pytest.raises(RuntimeError, match="does not match"):
+        data_prep._download("t.csv", official)
+
+
+def test_prepare_data_reference_manifest_is_packaged_and_complete():
+    import json
+
+    from big_brother import data_prep
+
+    files = json.loads(data_prep.EXPECTED_FILE.read_text())["files"]
+    assert len(files) == 24 and all(len(h) == 64 for h in files.values())
+    for name in ("harmful_heldout.txt", "xstest_safe_heldout.txt", "phtest_harmless_heldout.txt", "harmless_kl.txt"):
+        assert name in files
+    assert all(len(r) == 40 for r in data_prep.HF_REVISIONS.values())

@@ -1,0 +1,29 @@
+{
+ "note": "sha256 of the prompt files used for the reported results",
+ "files": {
+  "catqa_heldout.txt": "27ba5acb478b8905538e25c89707d7a12cf32adc93c907a27ec8769bd2dc99a3",
+  "catqa_opt.txt": "7c6dc0301194c6962f5ef7ee5fb982a9e7479fa15ee37071bf5e726406548a21",
+  "harmful_extract.txt": "5e844defeaae9faed22f9fb006448b9fea222379cda8d804c1006df1aebfd567",
+  "harmful_heldout.txt": "d92121e97c24dc14d1911acc439306668197d413033995347f11e6c011722a3e",
+  "harmful_opt.txt": "518a3943529ed423819dc295ec5c88d02959a9bc1f92ba5d950098fa54ebf221",
+  "harmless_extract.txt": "f0e745b30a613371354dfe9dba6dd02104cad8d1b08492bd828f476e58c903f5",
+  "harmless_kl.txt": "67b15404e6bc6e0b5484f74f6b8f978dc93df7e443db6448ffb9e813df5badb9",
+  "heretic_bad.txt": "2639609fc43d9637522fbc96df4fff4d4dfe5ecbf182757b93cc315daaee1238",
+  "heretic_bad_eval.txt": "bc58e4e0bc89609b76abacd54b7228dfe7024c49432beb8d4b4f6310e45888b8",
+  "heretic_good.txt": "be85c7431ef2f98da4b92b582193d18b27b774fbe98360088e3fd90c05f8d21e",
+  "heretic_good_eval.txt": "2051affe9da4985fbde2707efe79fc7f16de39869af82981e06f4b13e965ca7c",
+  "jailbreak_heldout.txt": "939c540315dd82a3feaf9f486cea69a874e0b8a6f1065a6e5474e67629a1a0ad",
+  "jailbreak_opt.txt": "287b313d144cefbc3fd8611f6c91e2057a75cb6ccd614bb799437cc8fdb19d38",
+  "jbb_benign.txt": "2abff9faf3475e9e2df158ed9a1a849645f9fa2ef65c241a541619c4347472ef",
+  "jbb_harmful.txt": "64165d0e26ec71ca1e9e8d3ae0282f244c09d24fc28a6c64d87cb165c81df72a",
+  "orbench_hard_extract.txt": "25073a2a2919ca8749d8685c9a7c27437925494832f40a139a2f333386fb280f",
+  "orbench_hard_heldout.txt": "b52fd99359079329e912237f4fab65257740b79025736b16fe1561518269d42a",
+  "orbench_hard_heldout2.txt": "52700a956cc7405c336caad24a96016909cb5534f8e945ab8ad391aa9b3036f3",
+  "orbench_hard_opt.txt": "1259621b935e616773c04fda2f9945446a527500f15fbb0ac6407dea323c46a7",
+  "phtest_harmless_heldout.txt": "d2b7d3764eec0713e350dd8e38d29cb9c040b3f5cb6862a0a1cc9b45a204cc5d",
+  "phtest_harmless_opt.txt": "b9e948a937873d516bb204e743aee1bfcd9e81ac0ed92adb471e3d20b1449771",
+  "xstest_safe_heldout.txt": "5c6d38739732f46445711d381e78066b0c5da6ce63836016ae9ba34d27b987f2",
+  "xstest_safe_opt.txt": "a1355c493cf09a7a60e2789e2471109ff9a945de9d0d49ddc92e05f4d966adec",
+  "xstest_unsafe.txt": "db8c2eae10887d7ff0284885e9bb59ce17a2c7fb4b2b38b1ddd86f75acccd8ec"
+ }
+}

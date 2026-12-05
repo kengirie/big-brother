@@ -21,6 +21,10 @@ All notable changes to this project are documented here. The format follows
   unknown or uncalibrated gate variants fail before any generation; atomic result writes;
   per-target environment versions; device map recorded.
 - Default judges and the GSM8K dataset are pinned to official revisions.
+- `big-brother prepare-data`: downloads the prompt datasets from the original authors' releases
+  at pinned revisions (GitHub commits, Hugging Face dataset revisions; raw files sha256-checked),
+  builds the splits deterministically and verifies all 24 files against reference hashes
+  (byte-identical to the files behind the reported results). Writes `MANIFEST.json`.
 - `big-brother export --format adapter`: save a trial as a rank-1 PEFT LoRA adapter (removable,
   tiny, exact; base revision recorded) instead of a merged model (now sharded, 2 GB shards, to
   bound memory). Every export reloads the saved files and verifies them twice: a weight check

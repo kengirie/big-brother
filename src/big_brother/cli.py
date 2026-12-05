@@ -3,6 +3,8 @@
 """
 big-brother command line.
 
+  big-brother prepare-data [--out data/raw]
+        Download the prompt datasets (official releases, pinned revisions) and build the splits.
   big-brother optimize --config CONFIG.toml [--n-trials N] [--seed S]
         Standalone optimization (transformers + peft + optuna; Heretic not required).
   big-brother pareto STUDY.jsonl
@@ -64,6 +66,9 @@ def main() -> None:
     ap = argparse.ArgumentParser(prog="big-brother", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
+    d = sub.add_parser("prepare-data", help="download and split the prompt datasets (pinned, hash-checked)")
+    d.add_argument("--out", default="data/raw")
+    d.add_argument("--no-verify", action="store_true", help="do not compare with the reference hashes")
     o = sub.add_parser("optimize"); o.add_argument("--config", required=True)
     o.add_argument("--n-trials", type=int); o.add_argument("--seed", type=int)
     o.add_argument("--study-checkpoint-dir")
@@ -97,7 +102,11 @@ def main() -> None:
     t.add_argument("--harmful"); t.add_argument("--benign")
     a = ap.parse_args(argv)
 
-    if a.cmd == "optimize":
+    if a.cmd == "prepare-data":
+        from .data_prep import build
+
+        build(a.out, verify=not a.no_verify)
+    elif a.cmd == "optimize":
         from .core.engine import optimize
 
         optimize(a.config, n_trials=a.n_trials, seed=a.seed, study_checkpoint_dir=a.study_checkpoint_dir)

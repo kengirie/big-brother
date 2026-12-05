@@ -17,7 +17,7 @@ BB_FORCE_STANDALONE=1 pytest -q  # same suite with Heretic forced off
 ```
 
 Tests download the official Qwen tokenizer and the `openai/gsm8k` test split (no model
-weights). Two tests need the MGSM file from `python scripts/prepare_data.py` and are skipped
+weights). Two tests need the MGSM file from `big-brother prepare-data` and are skipped
 without it. macOS users running mutation tests need `OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES`
 (see `reports/testing.md`).
 
