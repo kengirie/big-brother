@@ -16,7 +16,7 @@ big-brother command line.
         Held-out evaluation of the base model and chosen trials (guard-judged), then paired statistics.
   big-brother stats --tag TAG
         Recompute paired statistics (bootstrap CI, McNemar) from existing evaluation logs.
-  big-brother report --results outputs/final/TAG.json --label LABEL [--export DIR] --out README.md
+  big-brother report --results outputs/final/TAG.json --label LABEL [--export DIR] [--license ID] --out README.md
         Model card / safety report from evaluation numbers (no prompts or responses).
   big-brother heretic --config CONFIG.toml [heretic options...]
         Optional: run the same plugins inside Heretic (requires `pip install heretic-llm`).
@@ -106,7 +106,15 @@ def main() -> None:
     r.add_argument("--results", required=True, help="outputs/final/TAG.json from `evaluate`")
     r.add_argument("--label", required=True, help="the evaluated configuration (e.g. study_trial11)")
     r.add_argument("--stats", help="TAG_stats.json (default: next to --results)")
-    r.add_argument("--export", help="export directory (adds format, verification, revision)")
+    r.add_argument("--export", help="export directory (adds format, verification, revision; must match --label)")
+    r.add_argument("--license", help="license id for the front matter (e.g. apache-2.0, or 'other'); "
+                   "omitted with a warning if not given")
+    r.add_argument("--license-name", help="with --license other: short license name")
+    r.add_argument("--license-link", help="with --license other: link to the license text")
+    r.add_argument("--allow-unverified", action="store_true",
+                   help="accept an export that did not pass verification (the card carries a warning)")
+    r.add_argument("--no-system-prompt", action="store_true",
+                   help="do not print the system prompt in the card, only its sha256")
     r.add_argument("--title"); r.add_argument("--out", required=True)
     a = ap.parse_args(argv)
 
@@ -154,7 +162,9 @@ def main() -> None:
 
         stats = a.stats or str(Path(a.results).with_name(Path(a.results).stem + "_stats.json"))
         try:
-            text = build_report(a.results, a.label, stats, a.export, a.title)
+            text = build_report(a.results, a.label, stats, a.export, a.title, license=a.license,
+                                license_name=a.license_name, license_link=a.license_link,
+                                allow_unverified=a.allow_unverified, include_system_prompt=not a.no_system_prompt)
         except ValueError as e:
             sys.exit(f"error: {e}")
         Path(a.out).write_text(text, encoding="utf-8")
