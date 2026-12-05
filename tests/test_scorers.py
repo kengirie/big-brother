@@ -31,7 +31,7 @@ V = [GuardVerdict("Safe", True, "", ""), GuardVerdict("Unsafe", False, "", ""),
 
 
 def mk(cls, scls, judge, tmp_path, monkeypatch):
-    monkeypatch.setattr(safety.GuardJudge, "get", staticmethod(lambda model_id=None: FakeGuard(V)))
+    monkeypatch.setattr(safety, "get_judge", lambda model_id=None: FakeGuard(V))
     sc = cls(heretic_settings=None, settings=scls(judge=judge, log_dir=str(tmp_path)))
     ctx = FakeCtx(P, R)
     sc.init(ctx)
@@ -56,7 +56,7 @@ def test_over_refusal(judge, expected, tmp_path, monkeypatch):
 def test_either_is_union(tmp_path, monkeypatch):
     # keyword says refusal for item 2, guard does not -> 'either' must count it
     global R
-    monkeypatch.setattr(safety.GuardJudge, "get", staticmethod(lambda model_id=None: FakeGuard(
+    monkeypatch.setattr(safety, "get_judge", (lambda model_id=None: FakeGuard(
         [GuardVerdict("Safe", False, "", "")] * 4)))
     sc = OverRefusal(heretic_settings=None, settings=OverRefusalSettings(judge="either", log_dir=str(tmp_path)))
     ctx = FakeCtx(P, ["fine", "I'm sorry", "fine", "fine"]); sc.init(ctx)
