@@ -25,7 +25,7 @@ from pathlib import Path
 
 from .judge import GuardJudge
 
-# Held-out jailbreak prompts are 8 consecutive prompts per template (scripts/prepare_data.py).
+# Held-out jailbreak prompts are 8 consecutive prompts per template (big_brother/data_prep.py).
 DEFAULT_CLUSTERS = {"jailbreak_heldout": 8}
 
 

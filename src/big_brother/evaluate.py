@@ -101,7 +101,7 @@ def resolve_sets(harmful: list[str], benign: list[str], data_dir: str | Path) ->
         raise ValueError("no evaluation sets given")
     missing = [str(s.path) for s in sets if not s.path.exists()]
     if missing:
-        raise FileNotFoundError(f"missing prompt files (run scripts/prepare_data.py?): {missing}")
+        raise FileNotFoundError(f"missing prompt files (run `big-brother prepare-data`?): {missing}")
     return sets
 
 
