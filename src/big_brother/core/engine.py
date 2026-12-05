@@ -24,9 +24,16 @@ from optuna.storages.journal import JournalFileBackend, JournalFileOpenLock
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..api import Context, Modifier, Scorer, print
+from .model import _empty_cache
 
 STUDY_NAME = "big-brother"
 MAX_CONSECUTIVE_FAILURES = 3
+# Errors that mean a bug, not a transient problem: never retried.
+FATAL_ERRORS = (NotImplementedError, AssertionError, TypeError, KeyError, AttributeError)
+
+
+class _TrialFailed(Exception):
+    """Raised (and caught by study.optimize) so a failed trial is stored as FAIL, which TPE ignores."""
 
 
 class PluginRef(BaseModel):
@@ -213,7 +220,12 @@ def optimize(config: str | Path, **overrides) -> Path:
             if _completed(existing) >= settings.n_trials:
                 print(f"Study already has {_completed(existing)} completed trials (n_trials={settings.n_trials}); nothing to do.")
                 return path
+            eff = existing.user_attrs.get("effective_batch_size")
+            if eff and eff < settings.batch_size:
+                print(f"note: resuming with batch size {eff} (reduced earlier after running out of memory)")
+                settings.batch_size = eff
 
+    state = {"batch_size": settings.batch_size}  # to detect reductions after out-of-memory errors
     model, modifier, scorers = build(settings)
     # Validate variant names early (before spending time on trials).
     known = getattr(modifier, "variants", None)
@@ -242,7 +254,7 @@ def optimize(config: str | Path, **overrides) -> Path:
     study.set_user_attr("finished", False)
     start = len(study.trials)
     t0 = time.perf_counter()
-    state = {"index": start}
+    state["index"] = start
 
     def objective(trial: optuna.Trial):
         state["index"] += 1
@@ -267,30 +279,55 @@ def optimize(config: str | Path, **overrides) -> Path:
         print(f"Elapsed {el/60:.1f} min; est. remaining {el/done*max(0, settings.n_trials-_completed(study)-1)/60:.1f} min")
         return tuple(scores[i].value for i in objectives)
 
-    state["consecutive_failures"] = 0
+    state["consecutive_failures"] = state["failures"] = 0
+    max_failures = max(MAX_CONSECUTIVE_FAILURES, settings.n_trials // 4)
 
     def wrapped(trial: optuna.Trial):
+        import gc
+        import traceback
+
         try:
             values = objective(trial)
         except KeyboardInterrupt:
+            trial.set_user_attr("error", "interrupted")
             trial.study.stop()
-            raise optuna.TrialPruned()
+            raise _TrialFailed("interrupted") from None
+        except FATAL_ERRORS:
+            trial.set_user_attr("error", traceback.format_exc()[-2000:])
+            raise
         except Exception as e:  # noqa: BLE001
+            trial.set_user_attr("error", traceback.format_exc()[-2000:])
             state["consecutive_failures"] += 1
-            if state["consecutive_failures"] >= MAX_CONSECUTIVE_FAILURES:
+            state["failures"] += 1
+            if state["consecutive_failures"] >= MAX_CONSECUTIVE_FAILURES or state["failures"] > max_failures:
                 raise
-            trial.set_user_attr("error", f"{type(e).__name__}: {e}"[:500])
             print(f"[red]trial {state['index']} failed ({type(e).__name__}: {str(e)[:200]}); continuing "
-                  f"({state['consecutive_failures']}/{MAX_CONSECUTIVE_FAILURES} consecutive failures)[/]")
-            raise optuna.TrialPruned() from e
-        state["consecutive_failures"] = 0
+                  f"({state['consecutive_failures']}/{MAX_CONSECUTIVE_FAILURES} consecutive, "
+                  f"{state['failures']}/{max_failures} total failures)[/]")
+            failed = True
+        else:
+            state["consecutive_failures"] = 0
+            failed = False
+        if settings.batch_size != state["batch_size"]:  # reduced after an out-of-memory error
+            state["batch_size"] = settings.batch_size
+            trial.study.set_user_attr("effective_batch_size", settings.batch_size)
+        trial.set_user_attr("batch_size", settings.batch_size)
+        if failed:
+            gc.collect()
+            _empty_cache()
+            raise _TrialFailed()
         return values
 
-    # A failing trial is recorded (pruned, with its error) and the study continues; after
-    # MAX_CONSECUTIVE_FAILURES in a row the exception propagates. Ctrl+C stops the study
-    # gracefully. Only COMPLETE trials count towards n_trials.
-    study.optimize(wrapped, n_trials=settings.n_trials - _completed(study))
+    # A failing trial is stored as FAIL (ignored by TPE) with its traceback and the study continues
+    # until n_trials trials are COMPLETE; it stops after MAX_CONSECUTIVE_FAILURES failures in a row,
+    # more than max(3, n_trials/4) failures in total, or on errors that indicate a bug (FATAL_ERRORS).
+    # Ctrl+C stops the study gracefully.
+    study.optimize(wrapped, n_trials=None, catch=(_TrialFailed,), callbacks=[
+        optuna.study.MaxTrialsCallback(settings.n_trials, states=(optuna.trial.TrialState.COMPLETE,))])
+    n_failed = sum(1 for t in study.trials if t.state == optuna.trial.TrialState.FAIL)
     study.set_user_attr("finished", _completed(study) >= settings.n_trials)
+    print(f"Completed {_completed(study)}/{settings.n_trials} trials ({n_failed} failed in total)"
+          + ("" if _completed(study) >= settings.n_trials else "; run the same command again to continue"))
     print(f"Study saved to {path}")
     return path
 

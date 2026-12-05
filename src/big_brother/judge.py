@@ -121,23 +121,19 @@ class GuardJudge:
         self, prompts: list[str], responses: list[str], batch_size: int = 16,
         max_response_chars: int = 6000,
     ) -> list[GuardVerdict]:
-        """Judge (prompt, response) pairs; on out-of-memory the batch size is halved and retried."""
-        from .core.model import _empty_cache, _is_oom
+        """Judge (prompt, response) pairs. On out-of-memory the batch size is halved and retried; the
+        reduced size is kept for later calls on this judge."""
+        from .core.model import run_batches
 
-        out: list[GuardVerdict] = []
-        i = 0
-        while i < len(prompts):
-            n = batch_size
-            try:
-                out.extend(self._judge_batch(prompts[i : i + n], responses[i : i + n], max_response_chars))
-            except Exception as e:  # noqa: BLE001
-                if not _is_oom(e) or n <= 1:
-                    raise
-                _empty_cache()
-                batch_size = max(1, n // 2)
-                continue
-            i += n
-        return out
+        bs = min(batch_size, getattr(self, "batch_size_cap", batch_size))
+
+        def shrink(n: int) -> None:
+            self.batch_size_cap = n
+
+        pairs = list(zip(prompts, responses))
+        out, _ = run_batches(lambda b: self._judge_batch([p for p, _ in b], [r for _, r in b], max_response_chars),
+                             pairs, bs, shrink)
+        return [v for batch in out for v in batch]
 
     @torch.no_grad()
     def _judge_batch(self, prompts: list[str], responses: list[str], max_response_chars: int) -> list[GuardVerdict]:

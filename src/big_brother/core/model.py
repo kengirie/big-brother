@@ -31,11 +31,44 @@ def _batchify(items: list, n: int) -> list[list]:
     return [items[i : i + n] for i in range(0, len(items), n)]
 
 
+_OOM_MARKERS = ("out of memory", "invalid buffer size", "alloc_failed", "can't allocate memory",
+                "not enough memory")
+
+
 def _is_oom(e: BaseException) -> bool:
+    """Out-of-memory errors from CUDA, MPS (incl. 'Invalid buffer size'), cuBLAS/cuDNN and the CPU allocator."""
     if isinstance(e, torch.OutOfMemoryError):
         return True
     msg = str(e).lower()
-    return isinstance(e, RuntimeError) and ("out of memory" in msg or "mps backend out of memory" in msg)
+    return isinstance(e, RuntimeError) and any(m in msg for m in _OOM_MARKERS)
+
+
+def run_batches(fn: Callable, items: list, batch_size: int,
+                on_shrink: Callable[[int], None] | None = None) -> tuple[list, int]:
+    """Apply `fn` to consecutive batches of `items`. On out-of-memory, free memory, halve the batch size
+    and retry the same batch (give up at 1). Returns (results per batch, final batch size)."""
+    import gc
+
+    out, i = [], 0
+    while i < len(items):
+        batch = items[i : i + batch_size]
+        oom = False
+        try:
+            out.append(fn(batch))
+        except Exception as e:  # noqa: BLE001
+            if not _is_oom(e) or batch_size <= 1:
+                raise
+            oom = True
+        if oom:  # outside the except block, so the failed batch's frames/tensors can be freed
+            gc.collect()
+            _empty_cache()
+            old, batch_size = batch_size, max(1, batch_size // 2)
+            print(f"[yellow]warning: out of memory at batch size {old}; retrying with {batch_size}[/]")
+            if on_shrink is not None:
+                on_shrink(batch_size)
+            continue
+        i += len(batch)
+    return out, batch_size
 
 
 def _supports_system_role(tokenizer) -> bool:
@@ -195,23 +228,11 @@ class Model:
                                            skip_special_tokens=skip_special_tokens)
 
     def _run_batches(self, fn: Callable, prompts: list) -> list:
-        """Apply `fn` to consecutive batches. On out-of-memory, halve settings.batch_size (kept for
-        the rest of the run) and retry the same batch; give up at batch size 1."""
-        out, i = [], 0
-        while i < len(prompts):
-            bs = self.settings.batch_size
-            batch = prompts[i : i + bs]
-            try:
-                out.append(fn(batch))
-            except Exception as e:  # noqa: BLE001
-                if not _is_oom(e) or bs <= 1:
-                    raise
-                _empty_cache()
-                self.settings.batch_size = max(1, bs // 2)
-                print(f"[yellow]warning: out of memory at batch size {bs}; retrying with "
-                      f"{self.settings.batch_size}[/]")
-                continue
-            i += len(batch)
+        """`run_batches` with settings.batch_size; a reduced size is kept for the rest of the run."""
+        def shrink(n: int) -> None:
+            self.settings.batch_size = n
+
+        out, _ = run_batches(fn, prompts, self.settings.batch_size, shrink)
         return out
 
     def get_responses_batched(self, prompts: list[Prompt], skip_special_tokens: bool = False) -> list[str]:

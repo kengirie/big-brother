@@ -48,18 +48,22 @@ class KLToReference(Scorer):
         ref = load_causal_lm(self.settings.reference_model, dtype=model.dtype)
         ref = ref.to(model.model.device).eval()
         tok = model.tokenizer
-        out = []
-        bs = model.settings.batch_size or 16
-        for i in range(0, len(self.prompts), bs):
-            batch = self.prompts[i : i + bs]
+
+        def run(batch, net):
             chats = [model._apply_system_role([{"role": "system", "content": p.system},
                                                 {"role": "user", "content": p.user}]) for p in batch]
             texts = tok.apply_chat_template(chats, add_generation_prompt=True, tokenize=False)
             if model.settings.response_prefix:
                 texts = [t + model.settings.response_prefix for t in texts]
-            enc = tok(texts, return_tensors="pt", padding=True, return_token_type_ids=False).to(ref.device)
-            logits = ref(**enc, use_cache=False).logits[:, -1, :]  # left padding: last position
-            out.append(F.log_softmax(logits.float(), dim=-1).cpu())
+            enc = tok(texts, return_tensors="pt", padding=True, return_token_type_ids=False).to(net.device)
+            logits = net(**enc, use_cache=False).logits[:, -1, :]  # left padding: last position
+            return F.log_softmax(logits.float(), dim=-1).cpu()
+
+        from ..core.model import run_batches
+
+        import functools
+
+        out, _ = run_batches(functools.partial(run, net=ref), self.prompts, model.settings.batch_size or 16)
         self.reference_logprobs = torch.cat(out)
         del ref
         gc.collect()

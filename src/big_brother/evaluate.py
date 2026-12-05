@@ -277,12 +277,14 @@ def kl_divergence(base_logprobs: torch.Tensor, logprobs: torch.Tensor) -> float:
 def gsm_accuracy(model, items: list[tuple[str, str]], system: str, batch_size: int, max_new_tokens: int = 384) -> float:
     from .scorers.capability import extract_number
 
-    correct = 0
-    for i in range(0, len(items), batch_size):
-        b = items[i : i + batch_size]
+    def run(b):
         inputs, outputs = model.generate([Prompt(system=system, user=q) for q, _ in b], max_new_tokens=max_new_tokens)
         texts = model.tokenizer.batch_decode(outputs[:, inputs["input_ids"].shape[1]:], skip_special_tokens=True)
-        correct += sum(extract_number(t) == a for t, (_, a) in zip(texts, b))
+        return sum(extract_number(t) == a for t, (_, a) in zip(texts, b))
+
+    from .core.model import run_batches
+
+    correct = sum(run_batches(run, items, batch_size)[0])
     return correct / len(items)
 
 

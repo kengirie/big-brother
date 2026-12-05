@@ -41,10 +41,13 @@ All notable changes to this project are documented here. The format follows
   smoke test. `uv.lock` is a reference resolution (CI resolves fresh with CPU torch).
 - `CHANGELOG.md`, `SECURITY.md`, `CONTRIBUTING.md`, package metadata.
 
-- Robustness: generation, residual, logit and module-IO batches halve the batch size and retry on
-  out-of-memory (the reduced size is kept for the run); the guard judge does the same; a failing
-  trial is recorded (pruned, with its error) and optimization continues, stopping after 3
-  consecutive failures.
+- Robustness: every batched loop (generation, residuals, logits, module IO, judge, GSM8K, KL
+  reference, direction model) halves the batch size and retries on out-of-memory (CUDA, MPS incl.
+  "Invalid buffer size", cuBLAS/cuDNN alloc failures, CPU allocator), freeing memory first; the
+  reduced size is kept, recorded in the study (`effective_batch_size`) and used on resume. A failing
+  trial is stored as FAIL with its traceback (ignored by TPE) and optimization continues until
+  `n_trials` trials are COMPLETE; it stops after 3 consecutive or max(3, n_trials/4) total
+  failures, and immediately on errors that indicate a bug (TypeError, KeyError, ...).
 
 ### Changed
 - **Rating rule:** judge outputs that cannot be parsed now count *against* the model in

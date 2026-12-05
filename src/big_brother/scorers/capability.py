@@ -91,16 +91,20 @@ class Capability(Scorer):
     @torch.no_grad()
     def get_score(self, ctx: Context) -> Score:
         model = ctx.get_model()
-        correct = 0
         sp = model.settings.system_prompt
-        for i in range(0, len(self.items), self.settings.batch_size):
-            batch = self.items[i : i + self.settings.batch_size]
+
+        def run(batch):
             prompts = [Prompt(system=sp, user=q) for q, _ in batch]
             inputs, outputs = model.generate(prompts, max_new_tokens=self.settings.max_new_tokens)
             texts = model.tokenizer.batch_decode(
                 outputs[:, cast(torch.Tensor, inputs["input_ids"]).shape[1] :],
                 skip_special_tokens=True,
             )
-            correct += sum(extract_number(t) == a for t, (_, a) in zip(texts, batch))
+            return sum(extract_number(t) == a for t, (_, a) in zip(texts, batch))
+
+        from ..core.model import run_batches
+
+        counts, self.settings.batch_size = run_batches(run, self.items, self.settings.batch_size)
+        correct = sum(counts)
         acc = correct / len(self.items)
         return Score(value=acc, rich_display=f"[bold]{acc:.1%}[/]", md_display=f"{acc:.1%}")

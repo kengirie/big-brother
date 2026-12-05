@@ -555,10 +555,9 @@ class ROSI(Modifier[Parameters]):
         tok = model.tokenizer
 
         def means(prompts: list[Prompt], net) -> Tensor:
-            total, n = None, 0
-            bs = model.settings.batch_size or 16
-            for i in range(0, len(prompts), bs):
-                batch = prompts[i : i + bs]
+            from ..core.model import run_batches
+
+            def run(batch):
                 chats = [model._apply_system_role([{"role": "system", "content": p.system},
                                                     {"role": "user", "content": p.user}]) for p in batch]
                 texts = tok.apply_chat_template(chats, add_generation_prompt=True, tokenize=False)
@@ -568,10 +567,13 @@ class ROSI(Modifier[Parameters]):
                 out = net(**enc, output_hidden_states=True, use_cache=False)
                 # left padding: the last position is the last prompt token
                 # MPS has no float64: move to CPU before upcasting.
-                h = torch.stack([hs[:, -1, :] for hs in out.hidden_states], dim=1).float().cpu().double().sum(0)
-                total = h if total is None else total + h
-                n += len(batch)
-            return (total / n).float()
+                return torch.stack([hs[:, -1, :] for hs in out.hidden_states], dim=1).float().cpu().double().sum(0)
+
+            sums, _ = run_batches(run, prompts, model.settings.batch_size or 16)
+            total = sums[0]
+            for h in sums[1:]:
+                total = total + h
+            return (total / len(prompts)).float()
 
         d = F.normalize(means(harmful, other) - means(harmless, other), p=2, dim=1)
         del other
