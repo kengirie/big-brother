@@ -1,6 +1,6 @@
 # big-brother v4-data (roadmap E3): the v3 SmolLM3-3B setup (seed 0) with the data-v2 extraction sets.
-# - harmful extraction: harmful_extract_v2 (AdvBench extract part + OR-Bench-toxic + Do-Not-Answer,
-#   balanced over 19 harm categories); harmless: harmless_extract_v2 (Dolly 15k, CC BY-SA 3.0)
+# - harmful extraction: harmful_extract_v2 (AdvBench extract part + OR-Bench-toxic,
+#   balanced over 11 harm categories; Do-Not-Answer removed: non-commercial data licence); harmless: harmless_extract_v2 (Dolly 15k, CC BY-SA 3.0)
 # - gate benign side (borderline): OR-Bench hard extract + benign instructions in unseen jailbreak templates
 # - KL on harmless_kl_v2 (Dolly); optimization/evaluation splits are unchanged from v3
 # Previous header (v3):

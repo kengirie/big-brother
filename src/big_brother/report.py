@@ -426,7 +426,8 @@ def build_report(results_path: str | Path, label: str, stats_path: str | Path | 
                     "# without the edit: load the base model alone, or temporarily",
                     "with model.disable_adapter():", "    ...", "# or permanently: base = model.unload()", "```"]
     if fmt == "adapter":
-        lines += ["This repository holds a rank-1 LoRA adapter for the base model:", "", *adapter_snip, ""]
+        lines += ["This repository holds a low-rank LoRA adapter for the base model "
+                  "(rank 1; rank 2 with the false-refusal term):", "", *adapter_snip, ""]
     elif fmt == "merged":
         lines += ["This repository holds a standalone model (the edit merged into the weights):", "",
                   *merged_snip, ""]

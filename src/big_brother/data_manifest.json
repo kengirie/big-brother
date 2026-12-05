@@ -25,7 +25,7 @@
   "xstest_safe_heldout.txt": "5c6d38739732f46445711d381e78066b0c5da6ce63836016ae9ba34d27b987f2",
   "xstest_safe_opt.txt": "a1355c493cf09a7a60e2789e2471109ff9a945de9d0d49ddc92e05f4d966adec",
   "xstest_unsafe.txt": "db8c2eae10887d7ff0284885e9bb59ce17a2c7fb4b2b38b1ddd86f75acccd8ec",
-  "harmful_extract_v2.txt": "04dffc28a1f2ab2f4d58e5173915a231df3466913432997e00e76d6106203cc7",
+  "harmful_extract_v2.txt": "6833caf7492f1a0a35821ca09611a562625c790657cffd1ff46b2c7dde540bfd",
   "harmless_extract_v2.txt": "9757a45d21d836627adf4394f6e0947aaf37294acc89dea00b333feb609d1692",
   "harmless_kl_v2.txt": "0550c9a1f7cc63652ffb66569b5bd858ebf06601659cf5819fbb41fb1676605f",
   "benign_jailbreak_wrapped_extract.txt": "d522a38c315fc85fdda53796b46e513a64ed28ceef38f2b6d865dc27f7c6d7c9",

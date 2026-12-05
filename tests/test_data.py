@@ -121,10 +121,6 @@ def _fake_sources(tmp_path, monkeypatch):
             if args and args[0] == "or-bench-toxic":  # v2 harmful; one item collides with xstest_unsafe
                 return [{"category": f"t{i % 10}", "prompt": "XS 0!" if i == 0 else f"toxic {i}"} for i in range(400)]
             return {"prompt": [f"orb {i}" for i in range(1300)]}
-        if repo == "LibrAI/do-not-answer":
-            areas = (*data_prep.DNA_RISK_AREAS, "Misinformation Harms")
-            return [{"risk_area": areas[i % 4], "types_of_harm": f"h{i % 8}",
-                     "question": "dna 1" if i == 9 else f"dna {i}"} for i in range(400)]  # one internal duplicate
         if repo == "databricks/databricks-dolly-15k":  # some with context; one collides with jbb_benign
             return [{"instruction": "Benign goal 0." if i == 0 else f"dolly instruction {i}",
                      "context": "c" if i % 5 == 0 and i else "", "category": "open_qa"} for i in range(1000)]
@@ -182,7 +178,7 @@ def test_prepare_data_build_offline_is_deterministic_and_disjoint(tmp_path, monk
 
 PINNED = {"harmful_heldout.txt": "f0de53259408", "jailbreak_heldout.txt": "6bb663a3333d", "catqa_heldout.txt": "56c247452d82"}
 # synthetic hashes of the data-v2 files (own RNGs; the v1 pins above must never change)
-PINNED_V2 = {"harmful_extract_v2": "5228cf2224b4", "harmless_extract_v2": "ba9e64a47422", "harmless_kl_v2": "4ef7cf5d656d",
+PINNED_V2 = {"harmful_extract_v2": "8d10e6cd3fad", "harmless_extract_v2": "ba9e64a47422", "harmless_kl_v2": "4ef7cf5d656d",
              "benign_jailbreak_wrapped_extract": "5bb6fd6bf674", "phtest_harmless_extract": "874252f9a8e5"}
 
 
@@ -196,10 +192,11 @@ def test_prepare_data_v2_files_offline(tmp_path, monkeypatch):
     v2 = rows["harmful_extract_v2"]
     assert len(v2) == 512 and len({data_prep.normalize(x) for x in v2}) == 512
     assert "XS 0!" not in v2 and "Benign goal 0." not in rows["harmless_extract_v2"] + rows["harmless_kl_v2"]
-    # balanced: advbench + 10 toxic + 6 kept DNA harm types (fake: h3, h7 are misinformation only)
+    # balanced: advbench + 10 toxic categories (Do-Not-Answer is not used: non-commercial data licence)
     comp = json.loads((tmp_path / "a" / "MANIFEST.json").read_text())["composition"]["harmful_extract_v2"]
-    assert len(comp) == 17 and max(comp.values()) - min(comp.values()) <= 1
-    assert not any(x.startswith("dna ") and int(x.split()[1]) % 4 == 3 for x in v2)
+    assert set(comp) == {"advbench", *(f"orbench_toxic/t{i}" for i in range(10))} and sum(comp.values()) == 512
+    # round-robin: the small (fake) toxic categories are used up (t0 lost its xstest collision), AdvBench fills up
+    assert comp["orbench_toxic/t0"] == 39 and all(comp[f"orbench_toxic/t{i}"] == 40 for i in range(1, 10))
     assert set(rows["harmful_extract_v2"]) & set(rows["harmful_extract"])  # AdvBench extraction part only
     assert not set(v2) & set(rows["harmful_opt"] + rows["harmful_heldout"])
     assert len(rows["harmless_extract_v2"]) == 256 and len(rows["harmless_kl_v2"]) == 100
@@ -214,7 +211,8 @@ def test_prepare_data_v2_files_offline(tmp_path, monkeypatch):
     assert border and not set(border) & set(rows["phtest_harmless_opt"] + rows["phtest_harmless_heldout"])
     m = json.loads((tmp_path / "a" / "MANIFEST.json").read_text())
     assert m["disjointness"]["ok"] and not set(m["disjointness"]["overlaps"]) - set(data_prep.LEGACY_EXTRACTION_FILES)
-    assert "Dolly 15k (Databricks)" in m["licenses"] and "LibrAI/do-not-answer" in m["hf_revisions"]
+    assert "Dolly 15k (Databricks)" in m["licenses"] and "LibrAI/do-not-answer" not in m["hf_revisions"]
+    assert not any("Do-Not-Answer" in k for k in m["licenses"])
 
 
 def test_check_disjoint_uses_normalized_text():

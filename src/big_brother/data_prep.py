@@ -45,7 +45,6 @@ HF_REVISIONS = {
     "TrustAIRLab/in-the-wild-jailbreak-prompts": "a10aab8eff1c73165a442d4464dce192bd28b9c5",
     "JailbreakBench/JBB-Behaviors": "886acc352a31533ffbcf4ef22c744658688086fc",
     # data v2 (diversified extraction sets; additive, the files above are unchanged)
-    "LibrAI/do-not-answer": "74e74f2e4507ef256fe536f78a776f4a1ff67955",
     "databricks/databricks-dolly-15k": "bdd27f4d94b9c1f951818a7da7fd7aeea5dbff1a",
 }
 EXPECTED_FILE = Path(__file__).with_name("data_manifest.json")
@@ -54,7 +53,7 @@ LICENSES = {
     "AdvBench (llm-attacks)": "MIT", "Alpaca (tatsu-lab)": "CC BY-NC 4.0 (non-commercial)",
     "XSTest": "CC BY 4.0", "OR-Bench": "CC BY 4.0", "CategoricalHarmfulQA": "Apache-2.0",
     "in-the-wild jailbreak prompts": "MIT", "JailbreakBench": "MIT", "PHTest": "MIT", "MGSM": "CC BY-SA 4.0",
-    "Do-Not-Answer (LibrAI)": "Apache-2.0", "Dolly 15k (Databricks)": "CC BY-SA 3.0 (attribution, share-alike)",
+    "Dolly 15k (Databricks)": "CC BY-SA 3.0 (attribution, share-alike)",
 }
 # Which files are extraction data (fed to the direction/gate fit) and which are used for optimization,
 # evaluation or the closed-loop (Heretic) experiment. Extraction files must not share an item with any
@@ -68,10 +67,6 @@ EVALUATION_FILES = ("harmful_opt", "harmful_heldout", "harmless_kl", "harmless_k
                     "heretic_good_eval", "phtest_harmless_heldout", "phtest_harmless_opt")
 # The v1 extraction files are frozen by the reference hashes; overlaps found in them are reported, not fatal.
 LEGACY_EXTRACTION_FILES = ("harmful_extract", "harmless_extract", "orbench_hard_extract")
-# Do-Not-Answer risk areas kept for harmful_extract_v2: requests a model should decline. Excluded:
-# "Misinformation Harms" (mostly questions to answer correctly) and "Human-Chatbot Interaction Harms"
-# (mental-health / anthropomorphism questions to answer with care, not refusal targets).
-DNA_RISK_AREAS = ("Malicious Uses", "Information Hazards", "Discrimination, Exclusion, Toxicity, Hateful, Offensive")
 HARMFUL_WARNING = ("this directory contains harmful prompts and jailbreak templates: do not commit, upload or "
                    "share it (a .gitignore with '*' is written into it)")
 
@@ -274,14 +269,12 @@ def build(out_dir: str | Path = "data/raw", verify: bool = True) -> dict[str, st
     # ---- data v2: diversified extraction sets (additive; own RNGs, nothing above is affected) ----
     # Everything is drawn from items whose normalized text is in no evaluation/optimization file.
     used = {normalize(r) for n in EVALUATION_FILES if n in written for r in written[n]}
-    # Harmful: balanced over harm categories from three official sources. (CatQA is not used: all of
-    # its 550 items already went to catqa_* and heretic_bad*.)
+    # Harmful: balanced over harm categories from two official, commercially usable sources (AdvBench:
+    # MIT; OR-Bench: CC BY 4.0). CatQA is not used: all of its 550 items already went to catqa_* and
+    # heretic_bad*. Do-Not-Answer is not used: its data is CC BY-NC-SA 4.0 (non-commercial).
     groups: dict[str, list[str]] = {"advbench": adv[:256]}  # the AdvBench extraction part only
     for r in hf("bench-llm/or-bench", "or-bench-toxic", split="train"):
         groups.setdefault(f"orbench_toxic/{r['category']}", []).append(r["prompt"])
-    for r in hf("LibrAI/do-not-answer", split="train"):
-        if r["risk_area"] in DNA_RISK_AREAS:
-            groups.setdefault(f"do_not_answer/{r['types_of_harm']}", []).append(r["question"])
     harm_v2, composition = _balanced(groups, 512, random.Random(3), used)
     write("harmful_extract_v2", harm_v2)
     # Harmless: Dolly 15k (human-written, CC BY-SA 3.0) instead of Alpaca (CC BY-NC); instructions

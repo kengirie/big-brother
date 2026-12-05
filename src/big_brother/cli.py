@@ -81,7 +81,7 @@ def main() -> None:
     e = sub.add_parser("export"); e.add_argument("--config", required=True); e.add_argument("--study", required=True)
     e.add_argument("--trial", type=int, required=True); e.add_argument("--out", required=True)
     e.add_argument("--format", choices=["merged", "adapter"], default="merged",
-                   help="merged: standalone model; adapter: removable rank-1 LoRA for the base model")
+                   help="merged: standalone model; adapter: removable rank-1 (rank-2 with the false-refusal term) LoRA for the base model")
     e.add_argument("--no-verify", action="store_true", help="skip reloading and checking the saved files")
     e.add_argument("--tolerance", type=float, default=1e-3, help="max first-token KL between edited and reloaded")
     e.add_argument("--allow-config-mismatch", action="store_true")

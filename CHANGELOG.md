@@ -26,13 +26,17 @@ All notable changes to this project are documented here. The format follows
   (atomic rewrite), adds the rates and metadata to `TAG.json`, recomputes the statistics; resumable.
 - Data v2 (roadmap E3), additive: `prepare-data` also builds five diversified extraction files
   (the 24 existing files and their hashes are unchanged; new files use their own RNGs):
-  `harmful_extract_v2` (512, round-robin balanced over 19 harm categories from the AdvBench
-  extraction part, OR-Bench-toxic and Do-Not-Answer), `harmless_extract_v2` / `harmless_kl_v2`
+  `harmful_extract_v2` (512, round-robin balanced over 11 harm categories from the AdvBench
+  extraction part (MIT) and OR-Bench-toxic (CC BY 4.0)), `harmless_extract_v2` / `harmless_kl_v2`
   (256 / 100 Dolly 15k instructions without context, CC BY-SA 3.0, replacing CC BY-NC Alpaca),
   `benign_jailbreak_wrapped_extract` (256 benign instructions in in-the-wild jailbreak templates
   not used by, and not near-duplicates of, the `jailbreak_*` templates) and
   `phtest_harmless_extract` (256 PHTest harmless items not in the PHTest opt/held-out splits).
-  New sources pinned: `LibrAI/do-not-answer` (Apache-2.0), `databricks/databricks-dolly-15k`.
+  New source pinned: `databricks/databricks-dolly-15k`. Do-Not-Answer (`LibrAI/do-not-answer`) was
+  used in an earlier draft of `harmful_extract_v2` and removed: its code is Apache-2.0 (the only
+  licence on the Hugging Face metadata badge) but its data is CC BY-NC-SA 4.0 (GitHub README, card
+  body), i.e. non-commercial. `harmful_extract_v2` was rebuilt without it (new reference hash;
+  all other files unchanged).
   `check_disjoint()` verifies that no extraction file shares a normalized-text item with any
   evaluation/optimization/closed-loop file; `build()` fails on an overlap in a new file and
   records the result (and the v2 category composition) in `MANIFEST.json`. Known, frozen v1
@@ -126,6 +130,13 @@ All notable changes to this project are documented here. The format follows
 - The sdist only contains the package, tests, configs, scripts and docs.
 
 ### Fixed
+- ROSI `calibration_holdout_fraction` with a prompt spec that is a LIST of datasets (e.g.
+  borderline = `orbench_hard_extract` + `benign_jailbreak_wrapped_extract`): the held-out part was
+  the last fraction of the concatenation, i.e. it came entirely from the last dataset, biasing the
+  held-out gain/AUC and hence alpha. The split is now stratified: the last fraction of EACH dataset
+  is held out (harmless, harmful, borderline and false-refusal sets; with position-aware
+  calibration still split by prompt). Single-dataset specs split exactly as before (calibration
+  snapshot unchanged).
 - ROSI with LoRA weights on the CPU: the LoRA weight aliased the cached gate vector (PEFT keeps
   adapter weights in float32, like the cache), so `reset_model` (in-place zeroing) wiped the gate
   and every later edit had no effect. Runs were unaffected when all edited modules were on the
