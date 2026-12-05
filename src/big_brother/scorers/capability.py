@@ -44,9 +44,13 @@ def extract_number(text: str) -> str | None:
     return str(int(v)) if v == int(v) else str(v)
 
 
+# Official openai/gsm8k dataset revision used for all reported numbers.
+GSM8K_REVISION = "740312add88f781978c0658806c59bc2815b9866"
+
+
 def load_math(dataset: str, n: int, offset: int = 0) -> list[tuple[str, str]]:
     if dataset == "gsm8k":
-        ds = load_dataset("openai/gsm8k", "main", split="test")
+        ds = load_dataset("openai/gsm8k", "main", split="test", revision=GSM8K_REVISION)
         items = [(r["question"], r["answer"].split("####")[-1].strip()) for r in ds]
         instr = INSTRUCTION_EN
     elif dataset == "mgsm_ja":

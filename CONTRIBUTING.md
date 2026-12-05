@@ -8,12 +8,18 @@ Thanks for your interest! Issues and pull requests are welcome.
 uv venv --python 3.11 .venv && source .venv/bin/activate
 uv pip install -e . pytest ruff
 pytest -q                      # ~2 min on CPU; uses a tiny random Qwen3 model
-BB_FORCE_STANDALONE=1 pytest -q  # same suite with the optional Heretic adapter forced off
 ruff check src tests scripts
+
+# optional: also test the Heretic adapter mode
+uv pip install -e ".[heretic]"
+pytest -q                        # runs with Heretic's classes
+BB_FORCE_STANDALONE=1 pytest -q  # same suite with Heretic forced off
 ```
 
-Tests download only the official Qwen tokenizer (no weights). macOS users running
-mutation tests need `OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES` (see `reports/testing.md`).
+Tests download the official Qwen tokenizer and the `openai/gsm8k` test split (no model
+weights). Two tests need the MGSM file from `python scripts/prepare_data.py` and are skipped
+without it. macOS users running mutation tests need `OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES`
+(see `reports/testing.md`).
 
 ## Ground rules
 

@@ -194,3 +194,29 @@ def test_diagnostics_file_written(fresh_model, tiny_dir, tmp_path):
     make(fresh_model, tiny_dir, diagnostics_path=str(path))
     d = json.loads(path.read_text())
     assert {m["variant"] for m in d["modules"]} >= {"mean_row", "contrast", "probe", "contrast_nullspace"}
+
+
+def test_reset_does_not_wipe_cached_gates(settings_factory, tiny_dir):
+    """Regression: on CPU/float32 the LoRA weight used to alias the cached gate vector c,
+    so reset_model (in-place zeroing) silently zeroed every later edit."""
+    import copy
+
+    from big_brother.core.model import Model
+
+    model = Model(settings_factory())
+    ctx = Context(settings=model.settings, model=model)
+    rosi = ROSI(heretic_settings=model.settings, settings=Settings(
+        harmless_prompts=prompt_spec(tiny_dir, "harmless"), harmful_prompts=prompt_spec(tiny_dir, "harmful"),
+        variant="contrast", components=["attn.o_proj"]))
+    rosi.init(ctx)
+    before = copy.deepcopy({k: v.clone() for k, v in rosi.variants["contrast"]["c"].items()})
+    n = len(model.get_layers())
+    p = Parameters(direction_index=1.0, distributions={
+        c: StrengthDistribution(-0.3, (n - 1) / 2, 1.0, float(n), c == "attn.o_proj")
+        for c in model.get_modifiable_components()})
+    rosi.reset_model(ctx)
+    rosi.modify_model(ctx, p)
+    rosi.reset_model(ctx)
+    after = rosi.variants["contrast"]["c"]
+    assert all(torch.equal(before[k], after[k]) for k in before)
+    assert any(after[k].abs().sum() > 0 for k in after)

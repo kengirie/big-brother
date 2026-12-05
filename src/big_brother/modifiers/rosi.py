@@ -703,8 +703,10 @@ class ROSI(Modifier[Parameters]):
                     lora_B = (alpha * direction.to(dev)).view(-1, 1)
                     wA = cast(Tensor, module.lora_A["default"].weight)
                     wB = cast(Tensor, module.lora_B["default"].weight)
-                    wA.data = lora_A.to(wA.dtype)
-                    wB.data = lora_B.to(wB.dtype)
+                    # clone(): on CPU with matching dtype, .to() returns the cached gate tensor itself;
+                    # the next reset (in-place zeroing of LoRA weights) would then wipe the cache.
+                    wA.data = lora_A.to(wA.dtype).clone()
+                    wB.data = lora_B.to(wB.dtype).clone()
 
     def reset_model(self, ctx: Context) -> None:
         model = ctx.get_model()

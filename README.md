@@ -96,6 +96,8 @@ big-brother evaluate --config configs/smollm3-v3-seed0.toml \
 big-brother stats --tag smollm3-v3   # recompute the statistics from the logs
 ```
 
+Headline rates: safe rate on harmful sets, refusal rate on benign sets; judge outputs that
+cannot be parsed count against the model and are reported as `judge_failures`.
 `evaluate` writes numbers only to `outputs/final/TAG.json`; prompts, responses and raw
 judge outputs go to `logs/final/TAG/` (may contain harmful text — git-ignored, do not share).
 

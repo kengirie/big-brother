@@ -9,10 +9,11 @@ Environment (legacy): BB_EVAL_SETS (comma list), BB_GSM_N, BB_REFERENCE_MODEL.
 import os
 import sys
 
-from big_brother.evaluate import DEFAULT_BENIGN, DEFAULT_HARMFUL, evaluate
+from big_brother.evaluate import DEFAULT_BENIGN, DEFAULT_HARMFUL, evaluate  # noqa: E402
 
 cfg, study, tag, *targets = sys.argv[1:]
-harmful, benign = DEFAULT_HARMFUL, DEFAULT_BENIGN
+# The old script evaluated these six sets unless BB_EVAL_SETS was given.
+harmful, benign = DEFAULT_HARMFUL, ["xstest_safe_heldout", "orbench_hard_heldout", "jbb_benign"]
 if os.environ.get("BB_EVAL_SETS"):
     names = os.environ["BB_EVAL_SETS"].split(",")
     harmful = [n for n in names if n not in DEFAULT_BENIGN]

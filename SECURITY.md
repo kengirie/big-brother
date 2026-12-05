@@ -10,16 +10,20 @@ convenience layer, not a security boundary:
   an external input/output guard.
 - **Evaluation is approximate.** Safety and over-refusal numbers come from guard models
   (Qwen3Guard by default) and fixed benchmarks. They can be wrong, and they do not cover every
-  harm category or language.
+  harm category or language. Judge outputs that cannot be parsed are counted *against* the
+  model and reported per set (`judge_failures`); only the Qwen3Guard-Gen output format is
+  understood.
 
 ## Supply-chain hygiene
 
 - Models are loaded with `trust_remote_code=False` and `use_safetensors=True`; pin revisions
   with `model@revision` or `model_commit`.
 - Plugin paths in configs (`path/to/file.py:Class`) **execute code**. Only use configs you trust.
-- Evaluation logs (`logs/`) contain prompts and model responses that may be harmful. They are
-  git-ignored; never commit or upload them. Aggregate result files (`outputs/final/*.json`)
-  contain numbers only.
+- Evaluation logs (`logs/` by default, `--log-dir`) contain prompts and model responses that
+  may be harmful. The default location is git-ignored; if you choose another directory, keep it
+  out of version control too. Never commit or upload them. Aggregate result files
+  (`outputs/final/*.json`) contain numbers and metadata (paths, system prompt, settings,
+  file hashes) but no prompts or responses.
 
 ## Reporting a vulnerability
 

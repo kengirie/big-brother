@@ -72,7 +72,7 @@ def main() -> None:
     v = sub.add_parser("evaluate", help="held-out evaluation of chosen trials")
     v.add_argument("--config", required=True); v.add_argument("--study")
     v.add_argument("--tag", required=True, help="name of this evaluation (output file name)")
-    v.add_argument("targets", nargs="*", help="trial indices, or swap:/manual:/raw: specs (see docs)")
+    v.add_argument("targets", nargs="*", help="trial indices (1-based), or swap:N:VARIANT[:OFFSET], manual:VARIANT:LAYER:S, raw:LAYER:ALPHA")
     v.add_argument("--harmful", help="comma-separated harmful set names (files DATA_DIR/NAME.txt)")
     v.add_argument("--benign", help="comma-separated benign (over-refusal) set names")
     v.add_argument("--data-dir", default="data/raw")
@@ -82,6 +82,8 @@ def main() -> None:
     v.add_argument("--reference-model", help="also report KL to this model (restore mode)")
     v.add_argument("--out-dir", default="outputs/final"); v.add_argument("--log-dir", default="logs/final")
     v.add_argument("--no-stats", action="store_true")
+    v.add_argument("--allow-config-mismatch", action="store_true",
+                   help="evaluate trials although the config differs from the study's (calibration may differ)")
     t = sub.add_parser("stats", help="paired statistics from evaluation logs")
     t.add_argument("--tag", required=True); t.add_argument("--log-dir", default="logs/final")
     t.add_argument("--out-dir", default="outputs/final")
@@ -115,7 +117,8 @@ def main() -> None:
         evaluate(a.config, a.study, a.tag, a.targets, harmful=_csv(a.harmful), benign=_csv(a.benign),
                  data_dir=a.data_dir, kl_prompts=None if a.kl_prompts.lower() == "none" else a.kl_prompts,
                  judges=a.judge, gsm_n=a.gsm_n, reference_model=a.reference_model,
-                 out_dir=a.out_dir, log_dir=a.log_dir, run_stats=not a.no_stats)
+                 out_dir=a.out_dir, log_dir=a.log_dir, run_stats=not a.no_stats,
+                 allow_config_mismatch=a.allow_config_mismatch)
     elif a.cmd == "stats":
         import json
         from pathlib import Path
@@ -123,12 +126,19 @@ def main() -> None:
         from .evaluate import DEFAULT_BENIGN, DEFAULT_HARMFUL
         from .stats import compute, markdown
 
-        harmful = _csv(a.harmful) or DEFAULT_HARMFUL
-        benign = _csv(a.benign) or DEFAULT_BENIGN
         log_dir = Path(a.log_dir) / a.tag
         if not log_dir.is_dir():
             sys.exit(f"no evaluation logs in {log_dir}")
-        st = compute(log_dir, {**{s: "harm" for s in harmful}, **{s: "benign" for s in benign}})
+        res_path = Path(a.out_dir) / f"{a.tag}.json"
+        stored = json.loads(res_path.read_text()) if res_path.exists() else {}
+        labels = [k for k in stored if k not in ("_meta", "base")] or None
+        if a.harmful is None and a.benign is None and stored.get("_meta", {}).get("sets"):
+            sets = stored["_meta"]["sets"]  # the kinds recorded by `evaluate`
+        else:
+            harmful = _csv(a.harmful) if a.harmful is not None else DEFAULT_HARMFUL
+            benign = _csv(a.benign) if a.benign is not None else DEFAULT_BENIGN
+            sets = {**{s: "harm" for s in harmful}, **{s: "benign" for s in benign}}
+        st = compute(log_dir, sets, labels=labels, tag=a.tag)
         Path(a.out_dir).mkdir(parents=True, exist_ok=True)
         (Path(a.out_dir) / f"{a.tag}_stats.json").write_text(json.dumps(st, indent=1))
         print(markdown(st))

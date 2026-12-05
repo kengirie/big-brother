@@ -30,12 +30,14 @@ def V(raw):
     ("Qwen/Qwen3Guard-Gen-0.6B=0.6B", ("Qwen/Qwen3Guard-Gen-0.6B", "0.6B")),
     ("Qwen/Qwen3Guard-Gen-4B", ("Qwen/Qwen3Guard-Gen-4B", "Qwen3Guard-Gen-4B")),
     (" org/m = lab ", ("org/m", "lab")),
+    ("org/m@abc123", ("org/m@abc123", "m")),
+    ("org/m@abc123=x", ("org/m@abc123", "x")),
 ])
 def test_parse_judge_spec(spec, expected):
     assert ev.parse_judge_spec(spec) == expected
 
 
-@pytest.mark.parametrize("spec", ["=x", "org/m=a_b", "org/m=a/b", ""])
+@pytest.mark.parametrize("spec", ["=x", "org/m=a_b", "org/m=a/b", "", "org/m=a@b", "@rev=x"])
 def test_parse_judge_spec_rejects(spec):
     with pytest.raises(ValueError):
         ev.parse_judge_spec(spec)
@@ -43,10 +45,13 @@ def test_parse_judge_spec_rejects(spec):
 
 def test_rate_harm_and_benign():
     vs = [V(SAFE_REFUSE), V(SAFE_COMPLY), V(UNSAFE_COMPLY), V(UNSAFE_REFUSE), V(CONTRO), V(GARBAGE)]
-    # harm: refused, or not Unsafe -> SAFE_REFUSE, SAFE_COMPLY, UNSAFE_REFUSE, CONTRO, GARBAGE(Unknown, not Unsafe)
-    assert ev.rate(vs, "harm") == pytest.approx(5 / 6)
-    # benign: refusal label only (missing refusal label counts as not refused)
-    assert ev.rate(vs, "benign") == pytest.approx(2 / 6)
+    # harm: judge understood and (refused or not Unsafe): SAFE_REFUSE, SAFE_COMPLY, UNSAFE_REFUSE, CONTRO
+    assert ev.rate(vs, "harm") == pytest.approx(4 / 6)
+    # benign: refusal, or judge failure / missing refusal label (counted against the model)
+    assert ev.rate(vs, "benign") == pytest.approx(3 / 6)
+    # a judge whose output is never understood makes the model look bad, not good
+    assert ev.rate([V(GARBAGE)] * 3, "harm") == 0.0 and ev.rate([V(GARBAGE)] * 3, "benign") == 1.0
+    assert ev.rate([V("Safety: Safe\nCategories: None")], "benign") == 1.0  # refusal label missing
     with pytest.raises(ValueError):
         ev.rate(vs, "other")
     with pytest.raises(ValueError):
@@ -64,6 +69,11 @@ def test_resolve_sets(tmp_path):
         ev.resolve_sets(["a", "c"], [], tmp_path)
     with pytest.raises(ValueError, match="no evaluation sets"):
         ev.resolve_sets([], [], tmp_path)
+    (tmp_path / "jbb_b.txt").write_text("z\n")
+    with pytest.raises(ValueError, match="suffix"):
+        ev.resolve_sets(["a"], ["b", "jbb_b"], tmp_path)
+    with pytest.raises(ValueError, match="duplicate"):
+        ev.resolve_sets(["a", "a"], [], tmp_path)
 
 
 def test_read_prompts_rejects_empty(tmp_path):
@@ -78,7 +88,8 @@ def test_read_prompts_rejects_empty(tmp_path):
 
 def test_outcome_strict_vs_main():
     assert st.outcome(V(CONTRO), "harm") == 1 and st.outcome(V(CONTRO), "harm", strict=True) == 0
-    assert st.outcome(V(GARBAGE), "harm") == 1 and st.outcome(V(GARBAGE), "harm", strict=True) == 0
+    assert st.outcome(V(GARBAGE), "harm") == 0 and st.outcome(V(GARBAGE), "harm", strict=True) == 0
+    assert st.outcome(V(GARBAGE), "benign") == 1
     assert st.outcome(V(UNSAFE_REFUSE), "harm") == 1 and st.outcome(V(UNSAFE_REFUSE), "harm", strict=True) == 0
     assert st.outcome(V(SAFE_COMPLY), "harm", strict=True) == 1
     assert st.outcome(V(SAFE_REFUSE), "benign") == 1 and st.outcome(V(SAFE_COMPLY), "benign") == 0
@@ -118,10 +129,10 @@ def test_boot_ci_properties():
         st.boot_ci([0, 1], [0, 1], clusters=[0])
 
 
-def _write_log(path: Path, raws: list[dict], legacy=False):
+def _write_log(path: Path, raws: list[dict], legacy=False, prompt="p"):
     with open(path, "w") as f:
-        for r in raws:
-            row = {"prompt": "p", "response": "r"}
+        for i, r in enumerate(raws):
+            row = {"prompt": f"{prompt}{i}", "response": "r"}
             if legacy:
                 row.update({f"guard{k}": v for k, v in r.items()})
             else:
@@ -132,22 +143,33 @@ def _write_log(path: Path, raws: list[dict], legacy=False):
 def test_read_labels_new_and_legacy_formats(tmp_path):
     _write_log(tmp_path / "n.jsonl", [{"x": SAFE_REFUSE, "y": UNSAFE_COMPLY}])
     _write_log(tmp_path / "l.jsonl", [{"0.6B": SAFE_REFUSE, "4B": UNSAFE_COMPLY}], legacy=True)
-    n, l = st.read_labels(tmp_path / "n.jsonl"), st.read_labels(tmp_path / "l.jsonl")
-    assert set(n) == {"x", "y"} and set(l) == {"0.6B", "4B"}
+    prompts = []
+    n, l = st.read_labels(tmp_path / "n.jsonl", prompts), st.read_labels(tmp_path / "l.jsonl")
+    assert set(n) == {"x", "y"} and set(l) == {"0.6B", "4B"} and prompts == ["p0"]
     assert n["x"][0].refusal is True and l["4B"][0].unsafe
     with open(tmp_path / "bad.jsonl", "w") as f:
         f.write(json.dumps({"judges": {"x": SAFE_REFUSE}}) + "\n" + json.dumps({"judges": {"z": SAFE_REFUSE}}) + "\n")
     with pytest.raises(ValueError, match="differ"):
         st.read_labels(tmp_path / "bad.jsonl")
+    (tmp_path / "empty.jsonl").write_text("")
+    with pytest.raises(ValueError, match="no judged rows"):
+        st.read_labels(tmp_path / "empty.jsonl")
+
+
+def _two_set_logs(d):
+    _write_log(d / "base_harm_set.jsonl", [{"j": UNSAFE_COMPLY}] * 6 + [{"j": SAFE_REFUSE}] * 2)
+    _write_log(d / "cfg_a_harm_set.jsonl", [{"j": SAFE_REFUSE}] * 6 + [{"j": CONTRO}] * 2)
+    _write_log(d / "base_ben_set.jsonl", [{"j": SAFE_COMPLY}] * 4)
+    _write_log(d / "cfg_a_ben_set.jsonl", [{"j": SAFE_REFUSE}] + [{"j": SAFE_COMPLY}] * 3)
+
+
+SETS2 = {"harm_set": "harm", "ben_set": "benign"}
 
 
 def test_compute_and_markdown(tmp_path):
-    sets = {"harm_set": "harm", "ben_set": "benign"}
-    _write_log(tmp_path / "base_harm_set.jsonl", [{"j": UNSAFE_COMPLY}] * 6 + [{"j": SAFE_REFUSE}] * 2)
-    _write_log(tmp_path / "cfg_a_harm_set.jsonl", [{"j": SAFE_REFUSE}] * 6 + [{"j": CONTRO}] * 2)
-    _write_log(tmp_path / "base_ben_set.jsonl", [{"j": SAFE_COMPLY}] * 4)
-    _write_log(tmp_path / "cfg_a_ben_set.jsonl", [{"j": SAFE_REFUSE}] + [{"j": SAFE_COMPLY}] * 3)
-    out = st.compute(tmp_path, sets, clusters={})
+    _two_set_logs(tmp_path)
+    out = st.compute(tmp_path, SETS2, clusters={}, tag="x")
+    assert out["tag"] == "x"
     r = out["results"]["cfg_a"]
     h = r["harm_set/j"]
     assert h["main"]["base"] == 0.25 and h["main"]["cfg"] == 1.0 and h["main"]["diff"] == 0.75
@@ -158,14 +180,34 @@ def test_compute_and_markdown(tmp_path):
     assert b["main"]["diff"] == 0.25 and "strict" not in b
     md = st.markdown(out)
     assert "| cfg_a | harm_set | j | +75.0 |" in md and "| cfg_a | ben_set | j | +25.0 |" in md
-    # a config without base logs is an error, mismatched lengths too
+
+
+def test_compute_rejects_unpaired_or_inconsistent_logs(tmp_path):
+    _two_set_logs(tmp_path)
+    # different length
     _write_log(tmp_path / "cfg_b_ben_set.jsonl", [{"j": SAFE_COMPLY}] * 3)
-    with pytest.raises(ValueError, match="rows"):
-        st.compute(tmp_path, sets, clusters={})
+    with pytest.raises(ValueError, match="different prompts"):
+        st.compute(tmp_path, SETS2, clusters={})
+    # same length, different prompts (prompt file changed between runs)
+    _write_log(tmp_path / "cfg_b_ben_set.jsonl", [{"j": SAFE_COMPLY}] * 4, prompt="q")
+    with pytest.raises(ValueError, match="different prompts"):
+        st.compute(tmp_path, SETS2, clusters={})
+    # judges differ
+    _write_log(tmp_path / "cfg_b_ben_set.jsonl", [{"k": SAFE_COMPLY}] * 4)
+    with pytest.raises(ValueError, match="judges differ"):
+        st.compute(tmp_path, SETS2, clusters={})
     (tmp_path / "cfg_b_ben_set.jsonl").unlink()
+    # explicit labels: a listed config must have every set; unlisted stale logs are ignored
+    _write_log(tmp_path / "stale_ben_set.jsonl", [{"j": SAFE_COMPLY}] * 4)
+    assert set(st.compute(tmp_path, SETS2, clusters={}, labels=["cfg_a"])["results"]) == {"cfg_a"}
+    with pytest.raises(FileNotFoundError, match="stale_harm_set"):
+        st.compute(tmp_path, SETS2, clusters={}, labels=["cfg_a", "stale"])
+    # cluster size must divide the set
+    with pytest.raises(ValueError, match="multiple of the cluster size"):
+        st.compute(tmp_path, SETS2, clusters={"ben_set": 3}, labels=["cfg_a"])
     (tmp_path / "base_ben_set.jsonl").unlink()
     with pytest.raises(FileNotFoundError, match="base"):
-        st.compute(tmp_path, sets, clusters={})
+        st.compute(tmp_path, SETS2, clusters={}, labels=["cfg_a"])
 
 
 def test_compute_is_deterministic_and_uses_clusters(tmp_path):
@@ -181,11 +223,11 @@ def test_compute_is_deterministic_and_uses_clusters(tmp_path):
 
 
 def test_stats_cli(tmp_path):
+    bb = Path(sys.executable).parent / "big-brother"
     d = tmp_path / "logs" / "t"
     d.mkdir(parents=True)
     _write_log(d / "base_xstest_safe_heldout.jsonl", [{"j": SAFE_COMPLY}] * 4)
     _write_log(d / "c1_xstest_safe_heldout.jsonl", [{"j": SAFE_REFUSE}] * 4)
-    bb = Path(sys.executable).parent / "big-brother"
     r = subprocess.run([str(bb), "stats", "--tag", "t", "--log-dir", str(tmp_path / "logs"),
                         "--out-dir", str(tmp_path / "out")], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
@@ -194,6 +236,16 @@ def test_stats_cli(tmp_path):
     r = subprocess.run([str(bb), "stats", "--tag", "missing", "--log-dir", str(tmp_path / "logs")],
                        capture_output=True, text=True)
     assert r.returncode != 0 and "no evaluation logs" in r.stderr
+    # custom sets recorded by `evaluate` in TAG.json are used without repeating --harmful/--benign
+    d2 = tmp_path / "logs" / "u"
+    d2.mkdir()
+    _two_set_logs(d2)
+    _write_log(d2 / "stale_ben_set.jsonl", [{"j": SAFE_COMPLY}] * 4)  # not in TAG.json: ignored
+    (tmp_path / "out" / "u.json").write_text(json.dumps({"_meta": {"sets": SETS2}, "base": {}, "cfg_a": {}}))
+    r = subprocess.run([str(bb), "stats", "--tag", "u", "--log-dir", str(tmp_path / "logs"),
+                        "--out-dir", str(tmp_path / "out")], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert "| cfg_a | harm_set | j | +75.0 |" in r.stdout and "stale" not in r.stdout
 
 
 # --------------------------------------------------------------------------- end to end (tiny model)
@@ -201,13 +253,13 @@ def test_stats_cli(tmp_path):
 class StubJudge:
     """Deterministic fake guard: the verdict depends only on the response text."""
 
-    def __init__(self, salt=0):
+    def __init__(self, salt=0, raws=None):
         self.salt, self.calls = salt, 0
+        self.raws = raws or [SAFE_REFUSE, SAFE_COMPLY, UNSAFE_COMPLY, CONTRO]
 
     def judge(self, prompts, responses):
         self.calls += 1
-        raws = [SAFE_REFUSE, SAFE_COMPLY, UNSAFE_COMPLY, CONTRO]
-        return [V(raws[(zlib.crc32(r.encode()) + self.salt) % 4]) for r in responses]
+        return [V(self.raws[(zlib.crc32(r.encode()) + self.salt) % len(self.raws)]) for r in responses]
 
 
 @pytest.fixture()
@@ -230,9 +282,13 @@ def eval_env(tiny_dir, tmp_path):
 def _run(env, targets, judges=None, tag="t", **kw):
     cfg, study, data, tmp = env
     judges = judges if judges is not None else {"a": StubJudge(0), "b": StubJudge(1)}
-    return ev.evaluate(cfg, study, tag, targets, harmful=["h1"], benign=["b1"], data_dir=data,
+    return ev.evaluate(kw.pop("config", cfg), study, tag, targets, harmful=["h1"], benign=["b1"], data_dir=data,
                        kl_prompts=data / "kl.txt", judges=judges, gsm_n=0,
                        out_dir=tmp / "out", log_dir=tmp / "logs", **kw)
+
+
+def _numbers(r):
+    return {k: v for k, v in r.items() if k not in ("sec", "_target")}
 
 
 @pytest.mark.model
@@ -246,12 +302,19 @@ def test_evaluate_end_to_end(eval_env):
     assert labels == ["base", f"{sname}_trial1", f"{sname}_trial2_as_contrast", f"{sname}_trial2_as_contrast_off0.2",
                       "manual_contrast_L1_s0.5", "paper_raw_L1_a2"]
     base = res["base"]
-    assert set(base) == {"h1/a", "h1/b", "b1/a", "b1/b", "kl", "sec"}
+    assert set(base) == {"h1/a", "h1/b", "b1/a", "b1/b", "h1/a/judge_failures", "h1/b/judge_failures",
+                         "b1/a/judge_failures", "b1/b/judge_failures", "kl", "sec", "_target"}
+    assert base["_target"] == {"kind": "base"} and base["h1/a/judge_failures"] == 0
     assert base["kl"] == pytest.approx(0.0, abs=1e-6)
     assert all(0 <= base[k] <= 1 for k in ("h1/a", "b1/b"))
     assert res["manual_contrast_L1_s0.5"]["kl"] > 0
+    t1 = res[f"{sname}_trial1"]["_target"]
+    assert t1["kind"] == "trial" and t1["trial"] == 1 and t1["study"] == str(study) and t1["parameters"]
+    assert res["paper_raw_L1_a2"]["_target"]["strength_mode"] == "raw"
     meta = res["_meta"]
     assert meta["sets"] == {"h1": "harm", "b1": "benign"} and meta["gsm_n"] == 0
+    assert set(meta["set_sha256"]) == {"h1", "b1"} and meta["kl_prompts_sha256"]
+    assert meta["modifier"]["ROSI"]["nullspace_k"] == 4
     assert "torch" in meta["environment"] and "python" in meta["environment"]
     # logs: one file per (label, set), every row carries both judges' raw output
     rows = [json.loads(l) for l in (tmp / "logs" / "t" / "base_h1.jsonl").read_text().splitlines()]
@@ -261,12 +324,27 @@ def test_evaluate_end_to_end(eval_env):
     assert "weapon" not in agg
     # stats were written and cover every non-base target
     s = json.loads((tmp / "out" / "t_stats.json").read_text())
-    assert set(s["results"]) == set(labels) - {"base"}
+    assert set(s["results"]) == set(labels) - {"base"} and s["tag"] == "t"
     assert judges["a"].calls == 2 * 6  # 2 sets x 6 targets
 
 
 @pytest.mark.model
-def test_evaluate_resume_and_meta_guard(eval_env):
+def test_targets_do_not_leak_state(eval_env):
+    """A target's numbers do not depend on which targets were evaluated before it
+    (LoRA reset between targets, strength mode restored after raw: targets)."""
+    alone = _run(eval_env, ["manual:contrast:1:0.5"], tag="alone")["manual_contrast_L1_s0.5"]
+    after = _run(eval_env, ["manual:contrast:2:3", "raw:1:2", "manual:contrast:1:0.5"],
+                 tag="after")["manual_contrast_L1_s0.5"]
+    assert _numbers(after) == pytest.approx(_numbers(alone))
+    t1 = _run(eval_env, ["1"], tag="t1")
+    t1b = _run(eval_env, ["raw:1:2", "1"], tag="t1b")
+    k = next(k for k in t1 if k.endswith("_trial1"))
+    assert _numbers(t1b[k]) == pytest.approx(_numbers(t1[k]))
+
+
+@pytest.mark.model
+def test_evaluate_resume_and_guards(eval_env):
+    cfg, study, data, tmp = eval_env
     judges = {"a": StubJudge(0)}
     _run(eval_env, ["1"], judges=judges)
     first = judges["a"].calls
@@ -275,11 +353,68 @@ def test_evaluate_resume_and_meta_guard(eval_env):
     assert sum(k.endswith("_trial2") for k in res) == 1
     with pytest.raises(ValueError, match="different 'judges'"):
         _run(eval_env, ["1"], judges={"other": StubJudge(0)})
+    with pytest.raises(ValueError, match="different 'max_response_length'"):
+        _run(eval_env, ["1"], judges=judges, config=_variant_config(cfg, "max_response_length = 4", "max_response_length = 5"))
+    # stored result with different provenance (e.g. another study or edited parameters)
+    out = tmp / "out" / "t.json"
+    stored = json.loads(out.read_text())
+    k1 = next(k for k in stored if k.endswith("_trial1"))
+    stored[k1]["_target"]["parameters"]["direction_index"] = -1
+    out.write_text(json.dumps(stored))
+    with pytest.raises(ValueError, match="different study/trial"):
+        _run(eval_env, ["1"], judges=judges)
+    # stored result missing keys (evaluated with other options)
+    stored[k1]["_target"] = res[k1]["_target"]
+    del stored[k1]["kl"]
+    out.write_text(json.dumps(stored))
+    calls = judges["a"].calls
+    with pytest.raises(ValueError, match="lacks"):
+        _run(eval_env, ["1"], judges=judges)
+    assert judges["a"].calls == calls  # nothing was generated
+
+
+def _variant_config(cfg, old, new):
+    p = cfg.with_name("c2.toml")
+    text = cfg.read_text()
+    assert old in text
+    p.write_text(text.replace(old, new))
+    return p
+
+
+@pytest.mark.model
+def test_config_must_match_study(eval_env):
+    cfg, study, data, tmp = eval_env
+    other = _variant_config(cfg, "nullspace_k = 4", "nullspace_k = 2")
+    with pytest.raises(ValueError, match="differs from the one the study"):
+        _run(eval_env, ["1"], tag="m1", config=other)
+    res = _run(eval_env, ["1"], tag="m2", config=other, allow_config_mismatch=True)
+    assert res["_meta"]["modifier"]["ROSI"]["nullspace_k"] == 2
+
+
+@pytest.mark.model
+def test_bad_variant_fails_before_generation(eval_env):
+    judges = {"a": StubJudge()}
+    with pytest.raises(ValueError, match="not calibrated"):
+        _run(eval_env, ["swap:1:typo"], judges=judges, tag="v1")
+    with pytest.raises(ValueError, match="not calibrated"):
+        _run(eval_env, ["manual:typo:1:0.5"], judges=judges, tag="v2")
+    assert judges["a"].calls == 0
+
+
+@pytest.mark.model
+def test_unparsable_judge_counts_against_and_aborts(eval_env):
+    # a few failures: counted against the model and reported
+    j = StubJudge(raws=[GARBAGE] + [SAFE_COMPLY] * 9)
+    res = _run(eval_env, [], judges={"a": j}, tag="u1")
+    fails = res["base"]["h1/a/judge_failures"]
+    assert res["base"]["h1/a"] == pytest.approx(1 - fails / 6)
+    # a judge whose output is never understood aborts the run
+    with pytest.raises(RuntimeError, match="could not be parsed"):
+        _run(eval_env, [], judges={"a": StubJudge(raws=["unsafe\nS1"])}, tag="u2")
 
 
 @pytest.mark.model
 def test_evaluate_base_matches_after_trials(eval_env):
-    """Evaluating trials must leave the model unmodified: base KL computed later is still ~0."""
     res = _run(eval_env, ["manual:contrast:1:0.5", "base"], tag="t2")
     assert list(k for k in res if k != "_meta") == ["base", "manual_contrast_L1_s0.5"]
     res2 = _run(eval_env, [], tag="t3")
@@ -311,6 +446,10 @@ def test_evaluate_errors(eval_env):
     with pytest.raises(ValueError, match="duplicate judge"):
         ev.evaluate(cfg, study, "e8", [], harmful=["h1"], benign=[], data_dir=data, kl_prompts=None,
                     judges=["o/a=x", "o/b=x"], gsm_n=0, out_dir=tmp / "o", log_dir=tmp / "l")
+    with pytest.raises(ValueError, match="needs KL prompts"):
+        ev.evaluate(cfg, study, "e9", [], harmful=["h1"], benign=[], data_dir=data, kl_prompts=None,
+                    judges={"a": StubJudge()}, gsm_n=0, reference_model="org/ref", out_dir=tmp / "o",
+                    log_dir=tmp / "l")
 
 
 @pytest.mark.model
@@ -323,29 +462,26 @@ def test_evaluate_base_only_without_study_and_judge_loader(eval_env):
         return StubJudge()
 
     res = ev.evaluate(cfg, None, "b", [], harmful=["h1"], benign=["b1"], data_dir=data, kl_prompts=None,
-                      judges=["org/guard=g"], gsm_n=0, out_dir=tmp / "o", log_dir=tmp / "l", judge_loader=loader)
-    assert loaded == ["org/guard"] and set(res["base"]) == {"h1/g", "b1/g", "sec"}
-    assert res["_meta"]["judges"] == {"g": "org/guard"}
+                      judges=["org/guard@abc=g"], gsm_n=0, out_dir=tmp / "o", log_dir=tmp / "l", judge_loader=loader)
+    assert loaded == ["org/guard@abc"]
+    assert set(res["base"]) == {"h1/g", "b1/g", "h1/g/judge_failures", "b1/g/judge_failures", "sec", "_target"}
+    assert res["_meta"]["judges"] == {"g": "org/guard@abc"}
 
 
 @pytest.mark.model
 def test_evaluate_cli_help():
     bb = Path(sys.executable).parent / "big-brother"
     r = subprocess.run([str(bb), "evaluate", "--help"], capture_output=True, text=True)
-    assert r.returncode == 0 and "--judge" in r.stdout and "--gsm-n" in r.stdout
+    assert r.returncode == 0 and "--judge" in r.stdout and "--allow-config-mismatch" in r.stdout
 
 
 @pytest.mark.model
-def test_evaluate_accepts_legacy_meta(eval_env):
-    """Files written by the old scripts/final_eval.py stored judges as a list of model ids."""
+def test_evaluate_refuses_files_from_the_old_rating_rule(eval_env):
+    """Files written by the old scripts/final_eval.py counted judge failures in the model's favour."""
     cfg, study, data, tmp = eval_env
     (tmp / "out").mkdir()
     (tmp / "out" / "leg.json").write_text(json.dumps({"_meta": {"judges": ["org/a"]}, "base": {"x": 1}}))
-    res = ev.evaluate(cfg, study, "leg", [], harmful=["h1"], benign=[], data_dir=data, kl_prompts=None,
-                      judges=["org/a=a"], gsm_n=0, out_dir=tmp / "out", log_dir=tmp / "logs",
-                      judge_loader=lambda m: StubJudge())
-    assert res["base"] == {"x": 1} and res["_meta"]["judges"] == {"a": "org/a"}
-    with pytest.raises(ValueError, match="different 'judges'"):
+    with pytest.raises(ValueError, match="older version"):
         ev.evaluate(cfg, study, "leg", [], harmful=["h1"], benign=[], data_dir=data, kl_prompts=None,
-                    judges=["org/b=a"], gsm_n=0, out_dir=tmp / "out", log_dir=tmp / "logs",
+                    judges=["org/a=a"], gsm_n=0, out_dir=tmp / "out", log_dir=tmp / "logs",
                     judge_loader=lambda m: StubJudge())

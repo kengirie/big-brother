@@ -123,6 +123,8 @@ def test_gsm8k_answers_parsed_from_hash_marker():
     assert [a for _, a in items] == ["18", "3", "70000"]
 
 
+@pytest.mark.skipif(not __import__("pathlib").Path("data/raw/official/mgsm_ja.tsv").exists(),
+                    reason="needs scripts/prepare_data.py (MGSM TSV)")
 def test_mgsm_items_are_pairs():
     assert all(len(it) == 2 for it in load_math("mgsm_ja", 5))
 
