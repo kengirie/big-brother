@@ -21,6 +21,12 @@ All notable changes to this project are documented here. The format follows
   unknown or uncalibrated gate variants fail before any generation; atomic result writes;
   per-target environment versions; device map recorded.
 - Default judges and the GSM8K dataset are pinned to official revisions.
+- `big-brother export --format adapter`: save a trial as a rank-1 PEFT LoRA adapter (removable,
+  tiny) instead of a merged model. Every export now reloads the saved files and checks them
+  against the edited model (first-token KL ≤ `--tolerance`, on neutral and on the modifier's
+  harmful extraction prompts kept in memory); the provenance file adds the full config text,
+  data sha256, environment versions and the verification result. Export refuses a non-empty
+  output directory and a config that differs from the study's.
 - GitHub Actions CI: ruff, `uv lock --check`, pytest on Python 3.11–3.13 (standalone) and 3.11
   (with Heretic, checked to be really active), package build + `twine check` + clean-venv wheel
   smoke test. `uv.lock` is a reference resolution (CI resolves fresh with CPU torch).

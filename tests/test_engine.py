@@ -129,13 +129,45 @@ def test_export_writes_merged_model_and_provenance(tiny_dir, tmp_path):
     path = engine.optimize(cfg)
     out = engine.export(cfg, path, 2, tmp_path / "out")
     meta = json.loads((out / "big_brother_export.json").read_text())
-    assert meta["trial_index"] == 2 and (out / "model.safetensors").exists()
-    # the exported model reproduces the edited model's logits
+    assert meta["trial_index"] == 2 and meta["format"] == "merged" and (out / "model.safetensors").exists()
+    v = meta["verification"]
+    assert v["passed"] and v["kl_edited_vs_reloaded"] <= 1e-3 and v["prompts"] == 2 + 8  # neutral + harmful extraction prompts
+    assert "torch" in meta["environment"] and meta["config_text"].startswith("\nmodel")
+    assert all(h and len(h) == 64 for h in meta["data_sha256"].values()) and meta["data_sha256"]
     from big_brother.core.model import Model
     from big_brother.core.engine import EngineSettings
     s = EngineSettings(model=str(out), dtypes=["float32"], device_map="cpu", batch_size=8)
-    exported = Model(s)
-    assert exported.get_layer_modules(0)  # loads fine, standard architecture
+    assert Model(s).get_layer_modules(0)  # loads fine, standard architecture
+    with pytest.raises(FileExistsError):
+        engine.export(cfg, path, 2, out)
+
+
+def test_export_adapter_is_verified_and_removable(tiny_dir, tmp_path):
+    cfg = write_config(tiny_dir, tmp_path, n_trials=2)
+    path = engine.optimize(cfg)
+    out = engine.export(cfg, path, 1, tmp_path / "ad", fmt="adapter")
+    assert (out / "adapter_model.safetensors").exists() and (out / "adapter_config.json").exists()
+    assert not (out / "model.safetensors").exists()
+    meta = json.loads((out / "big_brother_export.json").read_text())
+    assert meta["format"] == "adapter" and meta["verification"]["passed"]
+    assert json.loads((out / "adapter_config.json").read_text())["r"] == 1
+
+
+def test_export_verification_failure_and_guards(tiny_dir, tmp_path):
+    cfg = write_config(tiny_dir, tmp_path, n_trials=2)
+    path = engine.optimize(cfg)
+    with pytest.raises(RuntimeError, match="verification failed"):
+        engine.export(cfg, path, 1, tmp_path / "bad", tolerance=-1.0)
+    # the provenance (with the failed verification) is still written for inspection
+    assert json.loads((tmp_path / "bad" / "big_brother_export.json").read_text())["verification"]["passed"] is False
+    with pytest.raises(ValueError, match="unknown export format"):
+        engine.export(cfg, path, 1, tmp_path / "x", fmt="gguf")
+    other = cfg.with_name("o.toml")
+    other.write_text(cfg.read_text().replace("nullspace_k = 4", "nullspace_k = 2"))
+    with pytest.raises(ValueError, match="differs from the one the study"):
+        engine.export(other, path, 1, tmp_path / "y")
+    out = engine.export(cfg, path, 1, tmp_path / "nv", verify=False)
+    assert json.loads((out / "big_brother_export.json").read_text())["verification"] is None
 
 
 def test_cli_help_and_pareto(tiny_dir, tmp_path):

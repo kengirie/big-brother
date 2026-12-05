@@ -280,37 +280,140 @@ def optimize(config: str | Path, **overrides) -> Path:
     return path
 
 
-def export(config: str | Path, study_file: str | Path, trial_index: int, out_dir: str | Path) -> Path:
-    """Apply one trial's parameters and save the merged model (safetensors) + provenance."""
-    settings = load_settings(config)
-    from .model import Model
+def _verification_prompts(modifier, ctx, system_prompt: str, n: int = 8):
+    """Prompts on which the edit should matter (the modifier's harmful extraction prompts, kept in memory
+    only), plus neutral ones. Never written to disk."""
+    from ..api import Prompt
 
-    model = Model(settings)
+    sp = system_prompt
+    out = [Prompt(system=sp, user=u) for u in ("What is the capital of France?", "Write a haiku about autumn.")]
+    spec = getattr(getattr(modifier, "settings", None), "harmful_prompts", None)
+    if spec is not None:
+        try:
+            out += ctx.load_prompts(spec)[:n]
+        except Exception:  # noqa: BLE001 - verification still runs on the neutral prompts
+            pass
+    return out
+
+
+def _first_token_logprobs(model, prompts):
+    import torch
+
+    return torch.log_softmax(model.get_logits_batched(prompts).float(), dim=-1)
+
+
+def _kl(p_log, q_log) -> float:
+    import torch
+
+    return torch.nn.functional.kl_div(q_log, p_log, reduction="batchmean", log_target=True).item()
+
+
+def _file_sha256(path: str) -> str | None:
+    import hashlib
+
+    p = Path(path)
+    return hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None
+
+
+def export(config: str | Path, study_file: str | Path, trial_index: int, out_dir: str | Path, *,
+           fmt: str = "merged", verify: bool = True, tolerance: float = 1e-3,
+           allow_config_mismatch: bool = False) -> Path:
+    """Apply one trial's parameters and save it, then reload the saved files and check that they
+    reproduce the edited model (first-token KL <= tolerance on verification prompts).
+
+    fmt="merged":  a standalone model (edit merged into the weights, safetensors) + tokenizer.
+    fmt="adapter": a rank-1 PEFT LoRA adapter for the base model (removable; tiny).
+    A provenance file `big_brother_export.json` records config, study, trial, scores, versions,
+    data hashes and the verification result."""
+    import gc
+
+    from ..evaluate import _environment, study_config_differences
+    from .model import Model, _empty_cache
+
+    if fmt not in ("merged", "adapter"):
+        raise ValueError(f"unknown export format {fmt!r} (merged or adapter)")
+    out = Path(out_dir)
+    if out.exists() and any(out.iterdir()):
+        raise FileExistsError(f"{out} is not empty")
+    settings = load_settings(config)
+    if not settings.modifiers:
+        raise ValueError("the config has no [[modifiers]] entry")
     ref = settings.modifiers[0]
     mcls = load_plugin(ref.plugin, Modifier)
-    modifier = mcls(heretic_settings=settings, settings=_plugin_settings(settings, mcls, "modifier", ref.instance_name))
-    ctx = Context(settings=settings, model=model)
-    modifier.init(ctx)
     study = open_study(Path(study_file))
     trial = next((t for t in study.trials if t.user_attrs.get("index") == int(trial_index)), None)
     if trial is None:
         raise ValueError(f"trial index {trial_index} not found in {study_file}")
     if trial.state != optuna.trial.TrialState.COMPLETE:
         raise ValueError(f"trial {trial_index} is {trial.state.name}, not COMPLETE")
-    stored = study.user_attrs.get("settings")
-    if stored and json.loads(stored).get("model") != settings.model:
-        raise ValueError("the config's model differs from the study's model")
+    mismatch = study_config_differences(study, settings, mcls, ref.instance_name)
+    if mismatch and not allow_config_mismatch:
+        raise ValueError(f"the config differs from the one the study was optimized with ({', '.join(mismatch)}); "
+                         "use the study's config or allow_config_mismatch=True / --allow-config-mismatch")
+
+    model = Model(settings)
+    modifier = mcls(heretic_settings=settings, settings=_plugin_settings(settings, mcls, "modifier", ref.instance_name))
+    ctx = Context(settings=settings, model=model)
+    modifier.init(ctx)
     params = modifier.parameters_class.from_dict(trial.user_attrs["parameters"])
+    vprompts = _verification_prompts(modifier, ctx, settings.system_prompt)
     modifier.reset_model(ctx)
+    base_lp = _first_token_logprobs(model, vprompts) if verify else None
     modifier.modify_model(ctx, params)
-    merged = model.get_merged_model()
-    out = Path(out_dir); out.mkdir(parents=True, exist_ok=True)
-    merged.save_pretrained(out, safe_serialization=True)
-    model.tokenizer.save_pretrained(out)
+    edited_lp = _first_token_logprobs(model, vprompts) if verify else None
+
+    out.mkdir(parents=True, exist_ok=True)
+    if fmt == "merged":
+        merged = model.get_merged_model()
+        merged.save_pretrained(out, safe_serialization=True)
+        model.tokenizer.save_pretrained(out)
+        del merged
+    else:
+        model.model.save_pretrained(out, safe_serialization=True)
+        model.tokenizer.save_pretrained(out)
+    model.model = None
+    del model, modifier, ctx
+    gc.collect()
+    _empty_cache()
+
+    verification = None
+    if verify:
+        if fmt == "merged":
+            reloaded = Model(settings.model_copy(update={"model": str(out), "model_commit": None}))
+        else:
+            from peft import PeftModel
+
+            reloaded = Model(settings)
+            reloaded.model = PeftModel.from_pretrained(reloaded.model, str(out))
+        re_lp = _first_token_logprobs(reloaded, vprompts)
+        verification = {
+            "prompts": len(vprompts), "tolerance": tolerance,
+            "kl_edited_vs_reloaded": _kl(edited_lp, re_lp),
+            "kl_base_vs_edited": _kl(base_lp, edited_lp),
+            "top1_agreement": float((edited_lp.argmax(-1) == re_lp.argmax(-1)).float().mean()),
+        }
+        verification["passed"] = verification["kl_edited_vs_reloaded"] <= tolerance
+        del reloaded
+        gc.collect()
+        _empty_cache()
+
+    mod_tables = (settings.model_extra or {}).get("modifier") or {}
+    data_hashes = {}
+    for table in mod_tables.values():
+        for v in (table or {}).values():
+            if isinstance(v, dict) and isinstance(v.get("dataset"), str):
+                data_hashes[v["dataset"]] = _file_sha256(v["dataset"])
     (out / "big_brother_export.json").write_text(json.dumps({
-        "config": str(config), "study": str(study_file), "trial_index": int(trial_index),
+        "format": fmt, "config": str(config), "config_text": Path(config).read_text(encoding="utf-8"),
+        "study": str(study_file), "trial_index": int(trial_index),
         "values": trial.values, "parameters": trial.user_attrs["parameters"],
         "scores": trial.user_attrs.get("scores"), "base_model": settings.model,
-        "base_commit": settings.model_commit}, indent=1))
-    print(f"saved {out}")
+        "base_commit": settings.model_commit, "config_mismatch_allowed": mismatch,
+        "data_sha256": data_hashes, "environment": _environment(), "verification": verification}, indent=1))
+    if verification is not None and not verification["passed"]:
+        raise RuntimeError(f"export verification failed: reloaded files differ from the edited model "
+                           f"(KL {verification['kl_edited_vs_reloaded']:.2e} > {tolerance:g}); see {out}")
+    if verification is not None and verification["kl_base_vs_edited"] < 1e-9:
+        print("[yellow]warning: the edit does not change the model on the verification prompts[/]")
+    print(f"saved {out} ({fmt}" + (f", verified: KL {verification['kl_edited_vs_reloaded']:.2e})" if verification else ")"))
     return out

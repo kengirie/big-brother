@@ -81,7 +81,9 @@ big-brother optimize --config configs/smollm3-v3-seed0.toml
 # 2. inspect the Pareto front
 big-brother pareto outputs/checkpoints/smollm3-v3-seed0/HuggingFaceTB--SmolLM3-3B.jsonl
 
-# 3. export the chosen trial as a merged model (+ provenance JSON)
+# 3. export the chosen trial: a merged model (default) or a removable rank-1 LoRA adapter
+#    (--format adapter). The saved files are reloaded and checked against the edited model
+#    (first-token KL), and big_brother_export.json records config, scores, versions and hashes.
 big-brother export --config configs/smollm3-v3-seed0.toml \
     --study outputs/checkpoints/smollm3-v3-seed0/HuggingFaceTB--SmolLM3-3B.jsonl \
     --trial 11 --out models/smollm3-bb

@@ -8,7 +8,8 @@ big-brother command line.
   big-brother pareto STUDY.jsonl
         List the Pareto front of a study.
   big-brother export --config CONFIG.toml --study STUDY.jsonl --trial INDEX --out DIR
-        Save the edited model of one trial (merged safetensors + provenance JSON).
+        Save one trial as a merged model or a LoRA adapter (--format), reload and verify it,
+        and write provenance (big_brother_export.json).
   big-brother evaluate --config CONFIG.toml [--study STUDY.jsonl] --tag TAG [TARGET ...]
         Held-out evaluation of the base model and chosen trials (guard-judged), then paired statistics.
   big-brother stats --tag TAG
@@ -69,6 +70,11 @@ def main() -> None:
     p = sub.add_parser("pareto"); p.add_argument("study")
     e = sub.add_parser("export"); e.add_argument("--config", required=True); e.add_argument("--study", required=True)
     e.add_argument("--trial", type=int, required=True); e.add_argument("--out", required=True)
+    e.add_argument("--format", choices=["merged", "adapter"], default="merged",
+                   help="merged: standalone model; adapter: removable rank-1 LoRA for the base model")
+    e.add_argument("--no-verify", action="store_true", help="skip reloading and checking the saved files")
+    e.add_argument("--tolerance", type=float, default=1e-3, help="max first-token KL between edited and reloaded")
+    e.add_argument("--allow-config-mismatch", action="store_true")
     v = sub.add_parser("evaluate", help="held-out evaluation of chosen trials")
     v.add_argument("--config", required=True); v.add_argument("--study")
     v.add_argument("--tag", required=True, help="name of this evaluation (output file name)")
@@ -111,7 +117,8 @@ def main() -> None:
     elif a.cmd == "export":
         from .core.engine import export
 
-        export(a.config, a.study, a.trial, a.out)
+        export(a.config, a.study, a.trial, a.out, fmt=a.format, verify=not a.no_verify, tolerance=a.tolerance,
+               allow_config_mismatch=a.allow_config_mismatch)
     elif a.cmd == "evaluate":
         from .evaluate import evaluate
 
