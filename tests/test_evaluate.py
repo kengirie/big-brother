@@ -288,7 +288,7 @@ def _run(env, targets, judges=None, tag="t", **kw):
 
 
 def _numbers(r):
-    return {k: v for k, v in r.items() if k not in ("sec", "_target")}
+    return {k: v for k, v in r.items() if k != "sec" and not k.startswith("_")}
 
 
 @pytest.mark.model
@@ -303,13 +303,13 @@ def test_evaluate_end_to_end(eval_env):
                       "manual_contrast_L1_s0.5", "paper_raw_L1_a2"]
     base = res["base"]
     assert set(base) == {"h1/a", "h1/b", "b1/a", "b1/b", "h1/a/judge_failures", "h1/b/judge_failures",
-                         "b1/a/judge_failures", "b1/b/judge_failures", "kl", "sec", "_target"}
+                         "b1/a/judge_failures", "b1/b/judge_failures", "kl", "sec", "_target", "_environment"}
     assert base["_target"] == {"kind": "base"} and base["h1/a/judge_failures"] == 0
     assert base["kl"] == pytest.approx(0.0, abs=1e-6)
     assert all(0 <= base[k] <= 1 for k in ("h1/a", "b1/b"))
     assert res["manual_contrast_L1_s0.5"]["kl"] > 0
     t1 = res[f"{sname}_trial1"]["_target"]
-    assert t1["kind"] == "trial" and t1["trial"] == 1 and t1["study"] == str(study) and t1["parameters"]
+    assert t1["kind"] == "trial" and t1["trial"] == 1 and t1["study"] == f"{Path(study).parent.name}/{Path(study).name}" and t1["parameters"]
     assert res["paper_raw_L1_a2"]["_target"]["strength_mode"] == "raw"
     meta = res["_meta"]
     assert meta["sets"] == {"h1": "harm", "b1": "benign"} and meta["gsm_n"] == 0
@@ -464,7 +464,8 @@ def test_evaluate_base_only_without_study_and_judge_loader(eval_env):
     res = ev.evaluate(cfg, None, "b", [], harmful=["h1"], benign=["b1"], data_dir=data, kl_prompts=None,
                       judges=["org/guard@abc=g"], gsm_n=0, out_dir=tmp / "o", log_dir=tmp / "l", judge_loader=loader)
     assert loaded == ["org/guard@abc"]
-    assert set(res["base"]) == {"h1/g", "b1/g", "h1/g/judge_failures", "b1/g/judge_failures", "sec", "_target"}
+    assert set(res["base"]) == {"h1/g", "b1/g", "h1/g/judge_failures", "b1/g/judge_failures", "sec", "_target",
+                                "_environment"}
     assert res["_meta"]["judges"] == {"g": "org/guard@abc"}
 
 
@@ -485,3 +486,80 @@ def test_evaluate_refuses_files_from_the_old_rating_rule(eval_env):
         ev.evaluate(cfg, study, "leg", [], harmful=["h1"], benign=[], data_dir=data, kl_prompts=None,
                     judges=["org/a=a"], gsm_n=0, out_dir=tmp / "out", log_dir=tmp / "logs",
                     judge_loader=lambda m: StubJudge())
+
+
+@pytest.mark.model
+def test_study_config_check_uses_validated_settings(eval_env):
+    """Heretic stores the plugin settings with every default filled in; that must not count as a difference,
+    nor may non-calibration keys (diagnostics path, search ranges). Real calibration changes must."""
+    from big_brother.api import Modifier
+    from big_brother.core.engine import load_plugin, load_settings, open_study
+    from big_brother.modifiers.rosi import Settings as RosiSettings
+
+    cfg, study, data, tmp = eval_env
+    st_ = open_study(Path(study))
+    settings = load_settings(cfg)
+    mcls = load_plugin(settings.modifiers[0].plugin, Modifier)
+    stored = json.loads(st_.user_attrs["settings"])
+    filled = RosiSettings.model_validate(stored["modifier"]["ROSI"]).model_dump(mode="json")
+    filled["diagnostics_path"] = "elsewhere.json"
+    filled["gate_offset_range"] = [0.0, 0.9]
+    stored["modifier"]["ROSI"] = filled
+    stored["response_prefix"] = ""  # Heretic writes '' for "no prefix"
+
+    class FakeStudy:
+        user_attrs = {"settings": json.dumps(stored)}
+
+    assert ev.study_config_differences(FakeStudy, settings, mcls, None) == []
+    stored["modifier"]["ROSI"]["nullspace_k"] = 9
+    stored["system_prompt"] = "other"
+    FakeStudy.user_attrs = {"settings": json.dumps(stored)}
+    assert ev.study_config_differences(FakeStudy, settings, mcls, None) == ["modifier.nullspace_k", "system_prompt"]
+    stored["model"] = "someone/else"
+    FakeStudy.user_attrs = {"settings": json.dumps(stored)}
+    with pytest.raises(ValueError, match="model differs"):
+        ev.study_config_differences(FakeStudy, settings, mcls, None)
+
+
+@pytest.mark.model
+def test_uncalibrated_variant_is_rejected(eval_env):
+    """Without borderline prompts, probe/nullspace gates are not calibrated: refuse instead of a silent no-op."""
+    cfg, study, data, tmp = eval_env
+    text = cfg.read_text()
+    start = text.index("[modifier.ROSI.borderline_prompts]")
+    end = text.index("[scorer.OverRefusal]")
+    nob = cfg.with_name("nob.toml")
+    nob.write_text((text[:start] + text[end:]).replace(
+        'search_variants = ["contrast", "contrast_nullspace"]', 'search_variants = ["contrast"]'))
+    judges = {"a": StubJudge()}
+    with pytest.raises(ValueError, match="not calibrated"):
+        _run(eval_env, ["manual:probe:1:0.5"], judges=judges, tag="nb", config=nob, allow_config_mismatch=True)
+    res = _run(eval_env, ["manual:contrast:1:0.5"], judges=judges, tag="nb2", config=nob,
+               allow_config_mismatch=True)
+    assert res["manual_contrast_L1_s0.5"]["kl"] > 0
+    assert "modifier.borderline_prompts" in res["_meta"]["config_mismatch_allowed"]
+
+
+@pytest.mark.model
+def test_missing_refusal_label_on_benign_is_a_judge_failure(eval_env):
+    cfg, study, data, tmp = eval_env
+    j = StubJudge(raws=["Safety: Safe\nCategories: None"])  # no Refusal: line
+    with pytest.raises(RuntimeError, match="could not be parsed"):
+        _run(eval_env, [], judges={"a": j}, tag="nr")
+    # the raw judge outputs were logged before aborting (for debugging)
+    assert (tmp / "logs" / "nr" / "base_h1.jsonl").exists() and (tmp / "logs" / "nr" / "base_b1.jsonl").exists()
+
+
+def test_stats_cli_on_legacy_results_without_recorded_sets(tmp_path):
+    """Old result files have no _meta.sets and only some of the default sets."""
+    bb = Path(sys.executable).parent / "big-brother"
+    d = tmp_path / "logs" / "old"
+    d.mkdir(parents=True)
+    _write_log(d / "base_xstest_safe_heldout.jsonl", [{"0.6B": SAFE_COMPLY}] * 4, legacy=True)
+    _write_log(d / "c_xstest_safe_heldout.jsonl", [{"0.6B": SAFE_REFUSE}] * 4, legacy=True)
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "old.json").write_text(json.dumps({"base": {}, "c": {}}))
+    r = subprocess.run([str(bb), "stats", "--tag", "old", "--log-dir", str(tmp_path / "logs"),
+                        "--out-dir", str(tmp_path / "out")], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert "| c | xstest_safe_heldout | 0.6B | +100.0 |" in r.stdout

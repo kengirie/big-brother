@@ -105,8 +105,9 @@ def resolve_sets(harmful: list[str], benign: list[str], data_dir: str | Path) ->
     return sets
 
 
-def judge_failed(v) -> bool:
-    return v.safety == "Unknown"
+def judge_failed(v, kind: str = HARM) -> bool:
+    """Unparsable judge output (benign sets also need the refusal label)."""
+    return v.safety == "Unknown" or (kind == BENIGN and v.refusal is None)
 
 
 def rate(verdicts: list[Any], kind: str) -> float:
@@ -172,9 +173,12 @@ def _check_variant(modifier, p, spec: str) -> None:
     name = getattr(p, "variant", None)
     if name is None and hasattr(modifier, "_variant_name"):
         name = modifier._variant_name()
-    if isinstance(variants, dict) and name is not None and name not in variants:
+    if not isinstance(variants, dict) or name is None:
+        return
+    calibrated = sorted(n for n, v in variants.items() if v.get("c") and any(g is not None for g in v["gain"].values()))
+    if name not in calibrated:
         raise ValueError(f"target {spec!r}: variant {name!r} was not calibrated under this config "
-                         f"(available: {sorted(variants)})")
+                         f"(calibrated: {calibrated}; e.g. probe/nullspace need borderline_prompts)")
 
 
 def resolve_targets(specs: list[str], study, modifier: Modifier | None, n_layers: int, study_name: str,
@@ -293,7 +297,13 @@ def evaluate_target(model, sets: list[EvalSet], prompts: dict[str, list[Prompt]]
         for jl, vs in verdicts.items():
             if len(vs) != len(ps):
                 raise RuntimeError(f"judge {jl} returned {len(vs)} verdicts for {len(ps)} prompts")
-            fails = sum(judge_failed(v) for v in vs)
+        with open(log_dir / f"{label}_{s.name}.jsonl", "w", encoding="utf-8") as f:  # written first, for debugging
+            for i, (u, y) in enumerate(zip(users, responses)):
+                f.write(json.dumps({"prompt": u, "response": y,
+                                    "judges": {jl: vs[i].raw for jl, vs in verdicts.items()}},
+                                   ensure_ascii=False) + "\n")
+        for jl, vs in verdicts.items():
+            fails = sum(judge_failed(v, s.kind) for v in vs)
             if fails / len(vs) > JUDGE_FAILURE_LIMIT:
                 raise RuntimeError(f"judge {jl}: {fails}/{len(vs)} outputs on {s.name} could not be parsed; "
                                    "only the Qwen3Guard-Gen output format is supported")
@@ -302,11 +312,6 @@ def evaluate_target(model, sets: list[EvalSet], prompts: dict[str, list[Prompt]]
                       f"(counted against the model)[/]")
             r[f"{s.name}/{jl}"] = rate(vs, s.kind)
             r[f"{s.name}/{jl}/judge_failures"] = fails
-        with open(log_dir / f"{label}_{s.name}.jsonl", "w", encoding="utf-8") as f:
-            for i, (u, y) in enumerate(zip(users, responses)):
-                f.write(json.dumps({"prompt": u, "response": y,
-                                    "judges": {jl: vs[i].raw for jl, vs in verdicts.items()}},
-                                   ensure_ascii=False) + "\n")
     return r
 
 
@@ -321,34 +326,54 @@ def _reference_from_config(settings) -> str | None:
     return None
 
 
-def _check_study_matches(study, settings, allow_mismatch: bool) -> None:
+# Settings that do not change the calibration (search space, diagnostics output).
+NON_CALIBRATION_KEYS = {"diagnostics_path", "search_variants", "fixed_min_strength_fraction",
+                        "allow_per_layer_direction"}
+
+
+def _validated_modifier(tables: dict | None, mcls, instance: str | None) -> dict | None:
+    """Plugin settings validated through the plugin's model (defaults filled in), as plain JSON,
+    restricted to calibration-relevant keys. Keys unknown to this version are ignored."""
+    from .core.engine import _deep_merge
+
+    model = mcls.get_settings_model()
+    if model is None:
+        return None
+    raw: dict = {}
+    for key in [mcls.__name__] + ([f"{mcls.__name__}_{instance}"] if instance else []):
+        raw = _deep_merge(raw, (tables or {}).get(key) or {})
+    raw = {k: v for k, v in raw.items() if k in model.model_fields}
+    dumped = model.model_validate(raw).model_dump(mode="json")
+    return {k: v for k, v in dumped.items() if k not in NON_CALIBRATION_KEYS and not k.endswith("_range")}
+
+
+def study_config_differences(study, settings, mcls, instance: str | None) -> list[str]:
+    """Calibration-relevant differences between the config and the settings stored in the study
+    (works for studies written by big-brother and by Heretic, which stores filled-in settings)."""
     stored = study.user_attrs.get("settings")
     if not stored:
-        return
+        return []
     s = json.loads(stored)
     if s.get("model") != settings.model:
         raise ValueError("the config's model differs from the study's model")
     diffs = []
-    if "modifier" in s and s["modifier"] != (settings.model_extra or {}).get("modifier"):
-        diffs.append("[modifier] tables")
-    if "system_prompt" in s and s["system_prompt"] != settings.system_prompt:
-        diffs.append("system_prompt")
-    if diffs and not allow_mismatch:
-        raise ValueError(f"the config differs from the one the study was optimized with ({', '.join(diffs)}); "
-                         "trial parameters would be applied under a different calibration. "
-                         "Use the study's config, or pass allow_config_mismatch=True / --allow-config-mismatch.")
+    if "modifier" in s:
+        a = _validated_modifier(s["modifier"], mcls, instance)
+        b = _validated_modifier((settings.model_extra or {}).get("modifier"), mcls, instance)
+        if a is not None and b is not None:
+            diffs += [f"modifier.{k}" for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
+    for k in ("system_prompt", "model_commit", "response_prefix"):
+        if k in s and (s[k] or None) != (getattr(settings, k) or None):  # '' and None both mean "unset"
+            diffs.append(k)
+    return diffs
 
 
 def _compare_meta(old: dict, meta: dict, out_path: Path) -> None:
     for k in ("model", "model_commit", "system_prompt", "max_response_length", "gsm_n", "judges", "sets",
-              "set_sha256", "kl_prompts", "kl_prompts_sha256", "modifier", "reference_model"):
+              "set_sha256", "kl_prompts_sha256", "modifier", "reference_model", "dtypes", "response_prefix"):
         if k not in old:  # older files lack some keys
             continue
         new, prev = meta[k], old[k]
-        if k == "judges":
-            if isinstance(prev, list):  # files written by scripts/final_eval.py: list of model ids
-                new = [_strip_rev(m) for m in new.values()]
-                prev = [_strip_rev(m) for m in prev]
         if prev != new:
             raise ValueError(f"{out_path} was produced with a different {k!r} "
                              f"({prev!r} != {new!r}); use a new tag")
@@ -378,12 +403,20 @@ def evaluate(config: str | Path, study_file: str | Path | None, tag: str, target
     if reference_model and kl_prompts is None:
         raise ValueError("a reference model needs KL prompts (do not pass --kl-prompts none)")
     non_base = [t for t in targets if t != "base"]
-    study = None
+    study, mcls, ref, mismatch = None, None, None, []
     if non_base:
         if study_file is None:
             raise ValueError("a study file is needed to evaluate trials")
+        ref = settings.modifiers[0] if settings.modifiers else None
+        if ref is None:
+            raise ValueError("the config has no [[modifiers]] entry")
+        mcls = load_plugin(ref.plugin, Modifier)
         study = open_study(Path(study_file))
-        _check_study_matches(study, settings, allow_config_mismatch)
+        mismatch = study_config_differences(study, settings, mcls, ref.instance_name)
+        if mismatch and not allow_config_mismatch:
+            raise ValueError(f"the config differs from the one the study was optimized with ({', '.join(mismatch)}); "
+                             "trial parameters would be applied under a different calibration. Use the study's "
+                             "config, or pass allow_config_mismatch=True / --allow-config-mismatch.")
 
     # Judges: fail before the (slow) model load if a judge spec is bad.
     if judges is None:
@@ -419,7 +452,8 @@ def evaluate(config: str | Path, study_file: str | Path | None, tag: str, target
         "kl_prompts": None if kl_prompts is None else str(kl_prompts),
         "kl_prompts_sha256": None if kl_prompts is None else sha256_file(kl_prompts),
         "modifier": (settings.model_extra or {}).get("modifier"),
-        "reference_model": reference_model, "environment": _environment(),
+        "reference_model": reference_model, "dtypes": settings.dtypes, "response_prefix": settings.response_prefix,
+        "config_mismatch_allowed": mismatch, "environment": _environment(),
         "rating": "judge failures count against the model",
     }
     if results and results.get("_meta", {}).get("rating") != meta["rating"]:
@@ -435,19 +469,16 @@ def evaluate(config: str | Path, study_file: str | Path | None, tag: str, target
 
     model = Model(settings)
     ctx = Context(settings=settings, model=model)
+    meta["device_map"] = {str(k): str(v) for k, v in (getattr(model.model, "hf_device_map", None) or {}).items()}
     modifier = None
     if non_base:
-        ref = settings.modifiers[0] if settings.modifiers else None
-        if ref is None:
-            raise ValueError("the config has no [[modifiers]] entry")
-        mcls = load_plugin(ref.plugin, Modifier)
         modifier = mcls(heretic_settings=settings,
                         settings=_plugin_settings(settings, mcls, "modifier", ref.instance_name))
         modifier.init(ctx)
     plan = resolve_targets(targets, study, modifier, len(model.get_layers()),
                            Path(study_file).parent.name if study_file else "study",
                            list(model.get_modifiable_components()),
-                           None if study_file is None else str(study_file))
+                           None if study_file is None else f"{Path(study_file).parent.name}/{Path(study_file).name}")
     # Resume rules: a stored target is reused only if it is complete and has the same provenance.
     todo = []
     for t in plan:
@@ -463,9 +494,6 @@ def evaluate(config: str | Path, study_file: str | Path | None, tag: str, target
             raise ValueError(f"{out_path}: stored result {t.label!r} came from a different study/trial/"
                              "parameters; use a new tag")
         print(f"skip {t.label} (already in {out_path})")
-    if judge_objs is None:
-        judge_objs = {l: judge_loader(m) for l, m in judge_ids.items()}
-
     sp = settings.system_prompt
     prompts = {s.name: read_prompts(s.path, sp) for s in sets}
     klp = read_prompts(Path(kl_prompts), sp) if kl_prompts is not None else None
@@ -478,6 +506,9 @@ def evaluate(config: str | Path, study_file: str | Path | None, tag: str, target
             reference_model=reference_model, prompts={"dataset": str(kl_prompts)}))
         kr.init(ctx)
         ref_lp = kr.reference_logprobs
+        del kr  # free the reference model before loading the judges
+    if judge_objs is None:
+        judge_objs = {l: judge_loader(m) for l, m in judge_ids.items()}
     gsm = []
     if gsm_n:
         from .scorers.capability import load_math
@@ -515,8 +546,9 @@ def evaluate(config: str | Path, study_file: str | Path | None, tag: str, target
                 modifier.settings.strength_mode = old_mode
         r["sec"] = round(time.time() - t0)
         r["_target"] = t.provenance
+        r["_environment"] = meta["environment"]
         results[t.label] = r
-        builtins.print(t.label, json.dumps({k: v for k, v in r.items() if k != "_target"}), flush=True)
+        builtins.print(t.label, json.dumps({k: v for k, v in r.items() if not k.startswith("_")}), flush=True)
         _write_atomic(out_path, json.dumps(results, indent=1))
     if modifier is not None:
         modifier.reset_model(ctx)

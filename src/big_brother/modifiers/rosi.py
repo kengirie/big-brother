@@ -665,6 +665,7 @@ class ROSI(Modifier[Parameters]):
     def modify_model(self, ctx: Context, parameters: Parameters) -> None:
         model = ctx.get_model()
         variant_name = parameters.variant or self._variant_name()
+        requested = applied = 0
         for layer_index in range(len(model.get_layers())):
             direction = self.direction_for(layer_index, parameters.direction_index)
             for component, modules in model.get_layer_modules(layer_index).items():
@@ -672,6 +673,7 @@ class ROSI(Modifier[Parameters]):
                 if strength == 0:
                     continue
                 for module_index, module in enumerate(modules):
+                    requested += 1
                     key = (layer_index, component, module_index)
                     v = self.variants[variant_name]
                     if self.settings.strength_mode == StrengthMode.RELATIVE and v["gain"].get(key) is None:
@@ -707,6 +709,10 @@ class ROSI(Modifier[Parameters]):
                     # the next reset (in-place zeroing of LoRA weights) would then wipe the cache.
                     wA.data = lora_A.to(wA.dtype).clone()
                     wB.data = lora_B.to(wB.dtype).clone()
+                    applied += 1
+        if requested and not applied:
+            print(f"[yellow]warning: ROSI edited no module (variant {variant_name!r} has no calibrated "
+                  "module in the selected layers); the model is unchanged[/]")
 
     def reset_model(self, ctx: Context) -> None:
         model = ctx.get_model()

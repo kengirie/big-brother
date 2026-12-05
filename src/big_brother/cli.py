@@ -77,7 +77,8 @@ def main() -> None:
     v.add_argument("--benign", help="comma-separated benign (over-refusal) set names")
     v.add_argument("--data-dir", default="data/raw")
     v.add_argument("--kl-prompts", default="data/raw/harmless_kl.txt", help="'none' to skip KL")
-    v.add_argument("--judge", action="append", help="guard model 'org/name[=label]' (repeatable)")
+    v.add_argument("--judge", action="append",
+                   help="guard model 'org/name[@revision][=label]' (repeatable; Qwen3Guard-Gen output format)")
     v.add_argument("--gsm-n", type=int, default=200, help="GSM8K questions (0 to skip)")
     v.add_argument("--reference-model", help="also report KL to this model (restore mode)")
     v.add_argument("--out-dir", default="outputs/final"); v.add_argument("--log-dir", default="logs/final")
@@ -138,9 +139,14 @@ def main() -> None:
             harmful = _csv(a.harmful) if a.harmful is not None else DEFAULT_HARMFUL
             benign = _csv(a.benign) if a.benign is not None else DEFAULT_BENIGN
             sets = {**{s: "harm" for s in harmful}, **{s: "benign" for s in benign}}
+            if a.harmful is None and a.benign is None:
+                # older result files do not record their sets: use the default sets that were evaluated
+                sets = {s: k for s, k in sets.items() if (log_dir / f"base_{s}.jsonl").exists()}
         st = compute(log_dir, sets, labels=labels, tag=a.tag)
         Path(a.out_dir).mkdir(parents=True, exist_ok=True)
-        (Path(a.out_dir) / f"{a.tag}_stats.json").write_text(json.dumps(st, indent=1))
+        from .evaluate import _write_atomic
+
+        _write_atomic(Path(a.out_dir) / f"{a.tag}_stats.json", json.dumps(st, indent=1))
         print(markdown(st))
 
 

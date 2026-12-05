@@ -78,9 +78,15 @@ class Model:
         print(f"* {len(self.get_layers())} layers; components: {self.get_modifiable_components()}")
 
     def _load(self, dtype: str) -> PreTrainedModel:
-        return AutoModelForCausalLM.from_pretrained(
-            self.settings.model, dtype=dtype, device_map=getattr(self.settings, "device_map", "auto"),
+        device_map = getattr(self.settings, "device_map", "auto")
+        m = AutoModelForCausalLM.from_pretrained(
+            self.settings.model, dtype=dtype, device_map=device_map,
             trust_remote_code=False, use_safetensors=True, **self._rev)
+        offloaded = sorted({str(v) for v in (getattr(m, "hf_device_map", None) or {}).values()} & {"cpu", "disk"})
+        if offloaded and device_map != "cpu":
+            print(f"[yellow]warning: parts of the model were offloaded to {offloaded} (not enough accelerator "
+                  "memory); this is slow, and results on mixed devices are less tested[/]")
+        return m
 
     # ------------------------------------------------------------------ structure
     def get_layers(self) -> ModuleList:

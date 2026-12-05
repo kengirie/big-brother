@@ -91,8 +91,9 @@ big-brother export --config configs/smollm3-v3-seed0.toml \
 big-brother evaluate --config configs/smollm3-v3-seed0.toml \
     --study outputs/checkpoints/smollm3-v3-seed0/HuggingFaceTB--SmolLM3-3B.jsonl \
     --tag smollm3-v3 11 31
-#    options: --judge org/model[=label] (repeatable; default Qwen3Guard-Gen 0.6B and 4B),
-#    --harmful/--benign SET,SET (files in data/raw/), --gsm-n N, --reference-model ID
+#    options: --judge org/model[@revision][=label] (repeatable; default: pinned Qwen3Guard-Gen
+#    0.6B and 4B), --harmful/--benign SET,SET (files in data/raw/), --gsm-n N,
+#    --reference-model ID, --allow-config-mismatch (the config must match the study's by default)
 big-brother stats --tag smollm3-v3   # recompute the statistics from the logs
 ```
 

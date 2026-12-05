@@ -17,10 +17,13 @@ All notable changes to this project are documented here. The format follows
 - Evaluation safety rails: per-target provenance (study, trial, parameters) and a metadata guard
   (model, judges, sets and their sha256, KL prompts, modifier settings, ...) so resumed runs never
   mix incompatible results; the config must match the study's (`--allow-config-mismatch` to
-  override); unknown gate variants fail before any generation; atomic result writes.
+  override; compared on validated, calibration-relevant settings so Heretic-written studies match);
+  unknown or uncalibrated gate variants fail before any generation; atomic result writes;
+  per-target environment versions; device map recorded.
 - Default judges and the GSM8K dataset are pinned to official revisions.
-- GitHub Actions CI: ruff, pytest on Python 3.11–3.13 (standalone) and 3.11 (with Heretic),
-  package build + `twine check`.
+- GitHub Actions CI: ruff, `uv lock --check`, pytest on Python 3.11–3.13 (standalone) and 3.11
+  (with Heretic, checked to be really active), package build + `twine check` + clean-venv wheel
+  smoke test. `uv.lock` is a reference resolution (CI resolves fresh with CPU torch).
 - `CHANGELOG.md`, `SECURITY.md`, `CONTRIBUTING.md`, package metadata.
 
 ### Changed
@@ -35,9 +38,12 @@ All notable changes to this project are documented here. The format follows
 - The sdist only contains the package, tests, configs, scripts and docs.
 
 ### Fixed
-- ROSI on CPU with float32 LoRA weights: the LoRA weight aliased the cached gate vector, so
-  `reset_model` (in-place zeroing) wiped the gate and every later edit had no effect. Runs on
-  CUDA/MPS were not affected (the weight was a copy). Found by a new evaluation test.
+- ROSI with LoRA weights on the CPU: the LoRA weight aliased the cached gate vector (PEFT keeps
+  adapter weights in float32, like the cache), so `reset_model` (in-place zeroing) wiped the gate
+  and every later edit had no effect. Runs were unaffected when all edited modules were on the
+  accelerator (Apple MPS, or CUDA without CPU offload), as in the reported experiments; tiny-model
+  test and mutation runs on CPU were affected. Found by a new evaluation test. The model loader
+  now warns about CPU/disk offload, and ROSI warns when an edit changes no module.
 - ROSI `direction_model`: helper no longer closes over a variable that is deleted later
   (behaviour unchanged; flagged by the linter).
 

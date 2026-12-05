@@ -34,7 +34,7 @@ class CommonSettings(BaseModel):
     score_name: str = Field(default="")
     prompts: DatasetSpecification
     judge: JudgeMode = Field(default=JudgeMode.GUARD)
-    guard_model: str = Field(default="Qwen/Qwen3Guard-Gen-0.6B")
+    guard_model: str = Field(default="Qwen/Qwen3Guard-Gen-0.6B@fada3b2f655b89601929198343c94cd2f64d93cc")
     log_dir: str = Field(default="logs/scorer")
     print_summary: bool = Field(default=True)
 
