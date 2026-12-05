@@ -151,7 +151,7 @@ gsm = load_math("gsm8k", args.gsm_n)
 
 @torch.no_grad()
 def gsm_acc():
-    from heretic.utils import Prompt
+    from big_brother.api import Prompt
     correct = 0
     for i in range(0, len(gsm), args.batch_size):
         b = gsm[i : i + args.batch_size]

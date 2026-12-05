@@ -55,7 +55,7 @@ class Model:
         rev = {"revision": settings.model_commit} if getattr(settings, "model_commit", None) else {}
         self._rev = rev
         print(f"Loading model [bold]{settings.model}[/]...")
-        self.tokenizer = AutoTokenizer.from_pretrained(settings.model, **rev)
+        self.tokenizer = AutoTokenizer.from_pretrained(settings.model, trust_remote_code=False, **rev)
         if self.tokenizer.pad_token is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token
         self.tokenizer.padding_side = "left"

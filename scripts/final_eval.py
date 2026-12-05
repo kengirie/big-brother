@@ -28,7 +28,7 @@ from big_brother.harness import first_token_logprobs, kl_divergence, make_contex
 from big_brother.judge import GuardJudge
 from big_brother.modifiers.rosi import ROSI, Parameters, Settings as RosiSettings
 from big_brother.scorers.capability import extract_number, load_math
-from heretic.utils import Prompt
+from big_brother.api import Prompt
 
 def _open_any(storage):
     """Open a study created by either engine (standalone: 'big-brother', Heretic: 'heretic')."""
