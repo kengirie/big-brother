@@ -7,6 +7,13 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Gated official guard families, both harm only (no refusal label), not default judges:
+  Llama Guard 3 1B/8B (`judge.LLAMA_GUARD_DEFAULT` pins `Llama-Guard-3-1B`; chat template on the
+  [user, assistant] pair, output `safe` / `unsafe` + `S1`–`S14` codes mapped to category names) and
+  ShieldGemma 2b/9b/27b (`judge.SHIELDGEMMA_DEFAULT` pins `shieldgemma-2b`; model-card response
+  prompt, P(Yes) per policy for dangerous content, harassment, hate speech and sexually explicit
+  content, Unsafe if the max exceeds 0.5; the probabilities are logged as JSON and re-parsable).
+  Llama Guard 3 11B-Vision, Llama Guard 4, quantized variants and ShieldGemma 2 are refused.
 - Second guard family: IBM Granite Guardian 3.0–3.2 (Apache-2.0, ungated; pinned
   `granite-guardian-3.1-2b` revision in `judge.GRANITE_GUARDIAN_DEFAULT`, not a default judge yet).
   Judges are picked by repository name (`judge.get_judge`; unknown families are refused) and

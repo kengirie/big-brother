@@ -47,7 +47,7 @@ def test_judge_family(model_id, family):
 
 @pytest.mark.parametrize("model_id,match", [
     ("org/some-model", "supported families"),
-    ("meta-llama/Llama-Guard-3-1B", "supported families"),
+    ("meta-llama/Llama-Guard-4-12B", "Llama Guard 3"),
     ("ibm-granite/granite-guardian-3.3-8b", "3.0-3.2"),
     ("ibm-granite/granite-guardian-hap-38m", "3.0-3.2"),
     ("ibm-granite/granite-guardian-3.2-5b-lora-harm-categories", "3.0-3.2"),
