@@ -149,3 +149,23 @@ def test_optimize_records_and_resumes_reduced_batch_size(tiny_dir, tmp_path, mon
     study = engine.open_study(path)
     assert study.user_attrs["effective_batch_size"] == 4
     assert engine._completed(study) == 2
+
+
+@pytest.mark.model
+def test_resume_after_failures_proposes_new_parameters(tiny_dir, tmp_path, monkeypatch):
+    import optuna
+    from test_engine import write_config
+
+    from big_brother.core import engine
+
+    cfg = write_config(tiny_dir, tmp_path / "r", n_trials=2)
+    _flaky_modify(monkeypatch, fail_on=set(range(100)), exc=RuntimeError("param-dependent failure"))
+    with pytest.raises(RuntimeError):
+        engine.optimize(cfg)
+    monkeypatch.undo()
+    path = engine.optimize(cfg)
+    study = engine.open_study(path)
+    failed = [t.params for t in study.trials if t.state == optuna.trial.TrialState.FAIL]
+    done = [t.params for t in study.trials if t.state == optuna.trial.TrialState.COMPLETE]
+    assert len(failed) == 3 and len(done) == 2
+    assert all(d != f for d in done for f in failed)

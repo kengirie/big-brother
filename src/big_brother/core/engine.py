@@ -241,9 +241,10 @@ def optimize(config: str | Path, **overrides) -> Path:
     for (name, _, _), b in zip(scorers, baselines):
         print(f"* Baseline {name}: {b.md_display}")
     objectives = [i for i, (_, ref, _) in enumerate(scorers) if ref.optimization != "none"]
-    n_done = _completed(existing) if existing is not None else 0
-    # On resume, shift the seed so start-up (random) trials are not repeated.
-    seed = None if settings.seed is None else settings.seed + n_done
+    # On resume, shift the seed by the number of trials in any state, so neither start-up (random)
+    # trials nor the parameters of failed trials (ignored by TPE) are proposed again.
+    n_seen = len(existing.trials) if existing is not None else 0
+    seed = None if settings.seed is None else settings.seed + n_seen
     study = open_study(path, directions=directions, create=True, sampler=TPESampler(
         n_startup_trials=settings.n_startup_trials, n_ei_candidates=128, multivariate=True, seed=seed))
     if existing is None:
