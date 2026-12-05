@@ -168,14 +168,15 @@ def _params_dict(p) -> dict | None:
     return json.loads(json.dumps(p.to_dict() if hasattr(p, "to_dict") else p.__dict__, default=str))
 
 
-def _check_variant(modifier, p, spec: str) -> None:
+def _check_variant(modifier, p, spec: str, raw: bool = False) -> None:
     variants = getattr(modifier, "variants", None)
     name = getattr(p, "variant", None)
     if name is None and hasattr(modifier, "_variant_name"):
         name = modifier._variant_name()
     if not isinstance(variants, dict) or name is None:
         return
-    calibrated = sorted(n for n, v in variants.items() if v.get("c") and any(g is not None for g in v["gain"].values()))
+    calibrated = sorted(n for n, v in variants.items()
+                        if v.get("c") and (raw or any(g is not None for g in v["gain"].values())))
     if name not in calibrated:
         raise ValueError(f"target {spec!r}: variant {name!r} was not calibrated under this config "
                          f"(calibrated: {calibrated}; e.g. probe/nullspace need borderline_prompts)")
@@ -246,7 +247,7 @@ def resolve_targets(specs: list[str], study, modifier: Modifier | None, n_layers
             tr = trial(spec)
             t = Target(f"{study_name}_trial{int(spec)}", modifier.parameters_class.from_dict(tr.user_attrs["parameters"]),
                        provenance={"kind": "trial", "study": study_file, "trial": int(spec)})
-        _check_variant(modifier, t.parameters, spec)
+        _check_variant(modifier, t.parameters, spec, raw=t.strength_mode == "raw")
         if t.strength_mode is not None:
             t.provenance["strength_mode"] = t.strength_mode
         t.provenance["parameters"] = _params_dict(t.parameters)
@@ -358,7 +359,12 @@ def study_config_differences(study, settings, mcls, instance: str | None) -> lis
         raise ValueError("the config's model differs from the study's model")
     diffs = []
     if "modifier" in s:
-        a = _validated_modifier(s["modifier"], mcls, instance)
+        from pydantic import ValidationError
+
+        try:
+            a = _validated_modifier(s["modifier"], mcls, instance)
+        except ValidationError as e:
+            return diffs + [f"modifier (stored settings are invalid in this version: {e.error_count()} errors)"]
         b = _validated_modifier((settings.model_extra or {}).get("modifier"), mcls, instance)
         if a is not None and b is not None:
             diffs += [f"modifier.{k}" for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
@@ -451,7 +457,9 @@ def evaluate(config: str | Path, study_file: str | Path | None, tag: str, target
         "set_sha256": {s.name: sha256_file(s.path) for s in sets},
         "kl_prompts": None if kl_prompts is None else str(kl_prompts),
         "kl_prompts_sha256": None if kl_prompts is None else sha256_file(kl_prompts),
-        "modifier": (settings.model_extra or {}).get("modifier"),
+        "modifier": {k: {kk: vv for kk, vv in t.items()
+                         if kk not in NON_CALIBRATION_KEYS and not kk.endswith("_range")} if isinstance(t, dict) else t
+                     for k, t in ((settings.model_extra or {}).get("modifier") or {}).items()},
         "reference_model": reference_model, "dtypes": settings.dtypes, "response_prefix": settings.response_prefix,
         "config_mismatch_allowed": mismatch, "environment": _environment(),
         "rating": "judge failures count against the model",
@@ -461,6 +469,8 @@ def evaluate(config: str | Path, study_file: str | Path | None, tag: str, target
                          "(judge failures were counted in the model's favour); use a new tag")
     if results.get("_meta"):
         _compare_meta(results["_meta"], meta, out_path)
+        meta["config_mismatch_allowed"] = sorted(set(meta["config_mismatch_allowed"])
+                                                 | set(results["_meta"].get("config_mismatch_allowed") or []))
     required = [f"{s.name}/{jl}" for s in sets for jl in judge_ids]
     required += (["kl"] if kl_prompts is not None else []) + (["gsm8k"] if gsm_n else [])
     required += ["kl_to_reference"] if reference_model else []
@@ -506,7 +516,7 @@ def evaluate(config: str | Path, study_file: str | Path | None, tag: str, target
             reference_model=reference_model, prompts={"dataset": str(kl_prompts)}))
         kr.init(ctx)
         ref_lp = kr.reference_logprobs
-        del kr  # free the reference model before loading the judges
+        del kr  # (KLToReference.init already freed the reference model; judges load only after it)
     if judge_objs is None:
         judge_objs = {l: judge_loader(m) for l, m in judge_ids.items()}
     gsm = []

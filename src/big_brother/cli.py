@@ -142,6 +142,8 @@ def main() -> None:
             if a.harmful is None and a.benign is None:
                 # older result files do not record their sets: use the default sets that were evaluated
                 sets = {s: k for s, k in sets.items() if (log_dir / f"base_{s}.jsonl").exists()}
+                if not sets:
+                    sys.exit("no default sets found in the logs; pass --harmful/--benign")
         st = compute(log_dir, sets, labels=labels, tag=a.tag)
         Path(a.out_dir).mkdir(parents=True, exist_ok=True)
         from .evaluate import _write_atomic

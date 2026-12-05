@@ -711,8 +711,8 @@ class ROSI(Modifier[Parameters]):
                     wB.data = lora_B.to(wB.dtype).clone()
                     applied += 1
         if requested and not applied:
-            print(f"[yellow]warning: ROSI edited no module (variant {variant_name!r} has no calibrated "
-                  "module in the selected layers); the model is unchanged[/]")
+            print(f"[yellow]warning: ROSI edited no module (variant {variant_name!r}: every selected module was "
+                  "uncalibrated or its gate was cancelled by the offset); the model is unchanged[/]")
 
     def reset_model(self, ctx: Context) -> None:
         model = ctx.get_model()

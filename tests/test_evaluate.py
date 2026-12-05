@@ -515,6 +515,10 @@ def test_study_config_check_uses_validated_settings(eval_env):
     stored["system_prompt"] = "other"
     FakeStudy.user_attrs = {"settings": json.dumps(stored)}
     assert ev.study_config_differences(FakeStudy, settings, mcls, None) == ["modifier.nullspace_k", "system_prompt"]
+    stored["modifier"]["ROSI"]["strength_mode"] = "renamed_in_an_old_version"
+    FakeStudy.user_attrs = {"settings": json.dumps(stored)}
+    d = ev.study_config_differences(FakeStudy, settings, mcls, None)
+    assert any("invalid in this version" in x for x in d)  # a normal difference, so the override flag applies
     stored["model"] = "someone/else"
     FakeStudy.user_attrs = {"settings": json.dumps(stored)}
     with pytest.raises(ValueError, match="model differs"):

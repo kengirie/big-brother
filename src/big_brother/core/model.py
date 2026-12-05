@@ -82,8 +82,9 @@ class Model:
         m = AutoModelForCausalLM.from_pretrained(
             self.settings.model, dtype=dtype, device_map=device_map,
             trust_remote_code=False, use_safetensors=True, **self._rev)
-        offloaded = sorted({str(v) for v in (getattr(m, "hf_device_map", None) or {}).values()} & {"cpu", "disk"})
-        if offloaded and device_map != "cpu":
+        devices = {str(v) for v in (getattr(m, "hf_device_map", None) or {}).values()}
+        offloaded = sorted(devices & {"cpu", "disk"})
+        if offloaded and len(devices) > 1:  # a CPU-only machine ({"": "cpu"}) is not offloading
             print(f"[yellow]warning: parts of the model were offloaded to {offloaded} (not enough accelerator "
                   "memory); this is slow, and results on mixed devices are less tested[/]")
         return m
