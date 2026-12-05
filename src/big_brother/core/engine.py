@@ -452,7 +452,8 @@ def export(config: str | Path, study_file: str | Path, trial_index: int, out_dir
     """Apply one trial's parameters and save it, then reload the saved files and verify them.
 
     fmt="merged":  a standalone model (edit merged into the weights, safetensors) + tokenizer.
-    fmt="adapter": a rank-1 PEFT LoRA adapter for the base model (removable; tiny; exact).
+    fmt="adapter": a PEFT LoRA adapter for the base model (rank 1; rank 2 with the ROSI false-refusal
+                   term; removable; tiny; exact).
     Verification (both must hold): (1) weights: the reloaded files carry the edit (LoRA tensors, or
     merged weight minus base weight vs B@A); (2) behaviour: first-token KL(edited || reloaded) is
     <= `tolerance` and <= 5% of KL(base || edited) on neutral prompts and the modifier's harmful

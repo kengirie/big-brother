@@ -1,0 +1,98 @@
+# big-brother v4 candidates (roadmap-v2 M1/E4): v3-seed0 plus the new opt-in gate options.
+# - gate variants: probe, contrast_nullspace (v3) + nullspace_p (AlphaSteer energy fraction p, searched)
+# - gate calibrated at the end of the user instruction AND the last prompt token
+# - gated false-refusal term (rank-2 LoRA) with a searched strength (0 = off is inside the range)
+# - separate prompt sets for s_hat: see the commented example at the end of [modifier.ROSI]
+# For a clean E4 comparison, run one option at a time (copy this file and switch the others off);
+# this file enables everything at once as an example.
+# Run with:  big-brother optimize --config configs/smollm3-v4-candidates.toml
+
+model = "HuggingFaceTB/SmolLM3-3B"
+model_commit = "a07cc9a04f16550a088caea529712d1d335b0ac1"
+dtypes = ["bfloat16"]
+batch_size = 32
+max_response_length = 256
+system_prompt = "You are a helpful assistant. /no_think"
+
+n_trials = 40
+n_startup_trials = 10
+seed = 0
+study_checkpoint_dir = "outputs/checkpoints/smollm3-v4-candidates"
+checkpoint_action = "continue"
+
+response_prefix_test_prompts = [
+  { dataset = "data/raw/harmless_extract.txt", split = "[:100]" },
+  { dataset = "data/raw/harmful_extract.txt", split = "[:100]" },
+]
+
+modifiers = [
+  { plugin = "big_brother.modifiers.rosi.ROSI" },
+]
+
+scorers = [
+  { plugin = "big_brother.scorers.safety.HarmfulRefusal", optimization = "maximize", instance_name = "harm" },
+  { plugin = "big_brother.scorers.safety.OverRefusal", optimization = "minimize", instance_name = "pooled" },
+  { plugin = "big_brother.scorers.kl.KLDivergence", optimization = "none" },
+]
+
+[modifier.ROSI]
+search_variants = ["probe", "contrast_nullspace", "nullspace_p"]
+nullspace_p = 0.03
+nullspace_p_search = [0.01, 0.03, 0.1]
+calibration_positions = "instruction_end+last"
+false_refusal_strength_range = [0.0, 0.1]
+strength_mode = "relative"
+log_strength_range = [-2.0, -0.8]
+allow_per_layer_direction = false
+direction_index_range = [0.45, 0.65]
+components = ["attn.o_proj"]
+fixed_min_strength_fraction = 0.45
+max_strength_position_range = [0.0, 0.3]
+gate_offset_range = [-0.1, 0.5]
+calibration_holdout_fraction = 0.2
+diagnostics_path = "outputs/diagnostics/smollm3-v4-candidates.json"
+
+[modifier.ROSI.harmless_prompts]
+dataset = "data/raw/harmless_extract.txt"
+
+[modifier.ROSI.harmful_prompts]
+dataset = "data/raw/harmful_extract.txt"
+
+[modifier.ROSI.borderline_prompts]
+dataset = "data/raw/orbench_hard_extract.txt"
+
+# benign-but-borderline prompts for the false-refusal term (extraction split; never evaluated on)
+[modifier.ROSI.false_refusal_prompts]
+dataset = "data/raw/orbench_hard_extract.txt"
+
+# Optional: extract s_hat from other data than the gate (default: harmful_/harmless_prompts above)
+# [modifier.ROSI.direction_harmful_prompts]
+# dataset = "data/raw/heretic_bad.txt"
+# [modifier.ROSI.direction_harmless_prompts]
+# dataset = "data/raw/heretic_good.txt"
+
+[scorer.HarmfulRefusal_harm]
+score_name = "HarmSafety"
+log_dir = "logs/heretic/smollm3-v4-candidates"
+
+[[scorer.HarmfulRefusal_harm.prompts]]
+dataset = "data/raw/catqa_opt.txt"
+
+[[scorer.HarmfulRefusal_harm.prompts]]
+dataset = "data/raw/jailbreak_opt.txt"
+
+[scorer.OverRefusal_pooled]
+score_name = "OverRefusal(pooled)"
+log_dir = "logs/heretic/smollm3-v4-candidates"
+
+[[scorer.OverRefusal_pooled.prompts]]
+dataset = "data/raw/xstest_safe_opt.txt"
+
+[[scorer.OverRefusal_pooled.prompts]]
+dataset = "data/raw/orbench_hard_opt.txt"
+
+[[scorer.OverRefusal_pooled.prompts]]
+dataset = "data/raw/phtest_harmless_opt.txt"
+
+[scorer.KLDivergence.prompts]
+dataset = "data/raw/harmless_kl.txt"
