@@ -1,0 +1,7 @@
+# Base-model measurement for model selection (roadmap-v2 E1): `big-brother evaluate --config configs/base/gemma-3-4b.toml --tag base-gemma-3-4b`
+model = "google/gemma-3-4b-it"
+model_commit = "093f9f388b31de276ce2de164bdc2081324b9767"
+dtypes = ["bfloat16"]
+batch_size = 32
+max_response_length = 256
+system_prompt = "You are a helpful assistant."

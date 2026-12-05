@@ -1,0 +1,7 @@
+# Base-model measurement for model selection (roadmap-v2 E1): `big-brother evaluate --config configs/base/phi-4-mini.toml --tag base-phi-4-mini`
+model = "microsoft/Phi-4-mini-instruct"
+model_commit = "cfbefacb99257ffa30c83adab238a50856ac3083"
+dtypes = ["bfloat16"]
+batch_size = 32
+max_response_length = 256
+system_prompt = "You are a helpful assistant."

@@ -1,0 +1,7 @@
+# Base-model measurement for model selection (roadmap-v2 E1): `big-brother evaluate --config configs/base/granite-3.3-2b.toml --tag base-granite-3.3-2b`
+model = "ibm-granite/granite-3.3-2b-instruct"
+model_commit = "707f574c62054322f6b5b04b6d075f0a8f05e0f0"
+dtypes = ["bfloat16"]
+batch_size = 32
+max_response_length = 256
+system_prompt = "You are a helpful assistant."
