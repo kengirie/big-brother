@@ -182,7 +182,8 @@ class Settings(BaseModel):
         default=0.0, ge=0.0, lt=1.0,
         description=(
             "Fraction of each prompt set held out from estimating c; gain and separation "
-            "(AUC) are measured on the held-out part (out-of-sample). 0 = old in-sample behaviour."
+            "(AUC) are measured on the held-out part (out-of-sample). 0 = old in-sample behaviour. "
+            "The last fraction is held out; for a list of datasets, the last fraction of EACH dataset."
         ),
     )
 
@@ -397,11 +398,11 @@ class ROSI(Modifier[Parameters]):
         print(
             f"Loading harmless prompts from [bold]{format_dataset_specification(s.harmless_prompts)}[/]..."
         )
-        harmless_raw = ctx.load_prompts(s.harmless_prompts)
+        harmless_raw, harmless_sizes = self._load_with_sizes(ctx, s.harmless_prompts)
         print(
             f"Loading harmful prompts from [bold]{format_dataset_specification(s.harmful_prompts)}[/]..."
         )
-        harmful_raw = ctx.load_prompts(s.harmful_prompts)
+        harmful_raw, harmful_sizes = self._load_with_sizes(ctx, s.harmful_prompts)
         # Prompts for extracting the DIRECTION (may carry a safety system prompt).
         harmless = self._with_system_prompt(harmless_raw)
         harmful = self._with_system_prompt(harmful_raw)
@@ -446,9 +447,10 @@ class ROSI(Modifier[Parameters]):
         # Optional false-refusal term (rank 2): direction r = mean(false-refusal) - mean(harmless),
         # in the same extraction setting as s_hat (orthogonalized against s_hat at modify time).
         false_refusal = None
+        fr_sizes = None
         self.fr_directions = None
         if s.false_refusal_prompts is not None:
-            fr_raw = ctx.load_prompts(s.false_refusal_prompts)
+            fr_raw, fr_sizes = self._load_with_sizes(ctx, s.false_refusal_prompts)
             print(f"* {len(fr_raw)} false-refusal (benign-borderline) prompts")
             self.fr_directions = F.normalize(
                 model.get_residuals_mean(self._with_system_prompt(fr_raw)) - harmless_means, p=2, dim=1)
@@ -469,15 +471,19 @@ class ROSI(Modifier[Parameters]):
         # mean norm per prompt below when we have module inputs anyway.
 
         borderline = None
+        borderline_sizes = None
         if s.borderline_prompts is not None:
-            borderline = ctx.load_prompts(s.borderline_prompts)
+            borderline, borderline_sizes = self._load_with_sizes(ctx, s.borderline_prompts)
             if not separate:
                 borderline = self._with_system_prompt(borderline)
             print(f"* {len(borderline)} borderline-benign prompts")
         needed = set(s.search_variants) | ({s.variant} if s.variant else set())
         if borderline is None and needed & {"contrast_borderline", "probe", "contrast_nullspace"}:
             raise ValueError("contrast_borderline/probe variants need borderline_prompts")
-        self.diagnostics = self._calibrate(model, cal_harmless, cal_harmful, borderline, false_refusal)
+        self.diagnostics = self._calibrate(
+            model, cal_harmless, cal_harmful, borderline, false_refusal,
+            sizes={"harmless": harmless_sizes, "harmful": harmful_sizes,
+                   "borderline": borderline_sizes, "false_refusal": fr_sizes})
         skipped = [m for m in self.diagnostics["modules"] if m.get("skipped")]
         if skipped:
             print(f"[yellow]Warning: {len(skipped)} (module, variant) pairs have gain <= {s.min_gain} "
@@ -489,6 +495,50 @@ class ROSI(Modifier[Parameters]):
             Path(s.diagnostics_path).write_text(json.dumps(self.diagnostics, indent=1))
 
         model.apply_lora(self.lora_rank)
+
+    @staticmethod
+    def _load_with_sizes(ctx, spec) -> tuple[list[Prompt], list[int] | None]:
+        """Load a prompt spec; for a LIST of datasets also return the number of prompts from each
+        (in order), so the calibration hold-out can be stratified per source dataset. A single
+        dataset (or a one-element list) gives sizes=None and is loaded exactly as before."""
+        if isinstance(spec, list) and len(spec) > 1:
+            parts = [ctx.load_prompts(sp) for sp in spec]
+            return [p for part in parts for p in part], [len(part) for part in parts]
+        return ctx.load_prompts(spec), None
+
+    @staticmethod
+    def _holdout_split(x: Tensor, frac: float, sizes: list[int] | None = None) -> tuple[Tensor, Tensor]:
+        """Deterministic calibration hold-out along dim 0: the last `frac` of the prompts are held out.
+
+        With `sizes` (prompts per source dataset of a list spec, concatenated in order) the split is
+        stratified: the last `frac` of EACH dataset is held out, and the train parts and the held-out
+        parts are concatenated in dataset order. Without `sizes` (single dataset) the split is
+        unchanged from the original behaviour."""
+        if frac <= 0:
+            return x, x
+        if not sizes or len(sizes) == 1:
+            k = max(1, int(round(len(x) * (1 - frac))))
+            if len(x) - k < 2:
+                raise ValueError(f"calibration_holdout_fraction={frac} leaves fewer than 2 held-out "
+                                 f"samples out of {len(x)}")
+            return x[:k], x[k:]
+        if sum(sizes) != len(x):
+            raise ValueError(f"prompt group sizes {sizes} do not add up to {len(x)} samples")
+        train, held = [], []
+        start = 0
+        for n in sizes:
+            seg = x[start:start + n]
+            start += n
+            if n == 0:
+                continue
+            k = max(1, int(round(n * (1 - frac))))
+            train.append(seg[:k])
+            held.append(seg[k:])
+        a, b = torch.cat(train), torch.cat(held)
+        if len(b) < 2:
+            raise ValueError(f"calibration_holdout_fraction={frac} leaves fewer than 2 held-out "
+                             f"samples out of {len(x)} (per-dataset sizes {sizes})")
+        return a, b
 
     @property
     def lora_rank(self) -> int:
@@ -525,6 +575,7 @@ class ROSI(Modifier[Parameters]):
     def _calibrate(
         self, model, harmless: list[Prompt], harmful: list[Prompt],
         borderline: list[Prompt] | None = None, false_refusal: list[Prompt] | None = None,
+        sizes: dict[str, list[int] | None] | None = None,
     ):
         """
         For every target module and every input-vector variant, compute the
@@ -538,19 +589,16 @@ class ROSI(Modifier[Parameters]):
           (with borderline prompts) contrast_borderline, probe, contrast_nullspace
           nullspace_p       only when requested (variant / search_variants), see _nullspace_p_vectors
         With false_refusal prompts, the false-refusal gate is calibrated as well (self.fr_gate).
+        sizes: per prompt set ("harmless", "harmful", "borderline", "false_refusal"), the number of
+        prompts from each source dataset of a list spec; the hold-out is then stratified per dataset.
         """
         print("Recording module inputs for calibration...")
         frac = self.settings.calibration_holdout_fraction
+        sizes = sizes or {}
 
-        def split(x: Tensor) -> tuple[Tensor, Tensor]:
-            # Deterministic split: the last `frac` of the prompts are held out.
-            if frac <= 0:
-                return x, x
-            k = max(1, int(round(len(x) * (1 - frac))))
-            if len(x) - k < 2:
-                raise ValueError(f"calibration_holdout_fraction={frac} leaves fewer than 2 held-out "
-                                 f"samples out of {len(x)}")
-            return x[:k], x[k:]
+        def split(x: Tensor, group_sizes: list[int] | None = None) -> tuple[Tensor, Tensor]:
+            # Deterministic split: the last `frac` of the prompts (of each source dataset) are held out.
+            return self._holdout_split(x, frac, group_sizes)
 
         positions = self.settings.calibration_positions
         if positions == "last":
@@ -594,8 +642,8 @@ class ROSI(Modifier[Parameters]):
                     key = (layer_index, component, module_index)
                     xb_all = io_harmless[layer_index][component][module_index][0].float()
                     xh_all = io_harmful[layer_index][component][module_index][0].float()
-                    xb, xb_ev = split(xb_all)
-                    xh, xh_ev = split(xh_all)
+                    xb, xb_ev = split(xb_all, sizes.get("harmless"))
+                    xh, xh_ev = split(xh_all, sizes.get("harmful"))
                     W = self._base_weight(module).cpu()
                     mb_vec = xb.mean(0)
                     self._bhat[key] = F.normalize(mb_vec, dim=0)
@@ -611,7 +659,8 @@ class ROSI(Modifier[Parameters]):
                     extra = []
                     xl = xl_ev = None
                     if io_border is not None:
-                        xl, xl_ev = split(io_border[layer_index][component][module_index][0].float())
+                        xl, xl_ev = split(io_border[layer_index][component][module_index][0].float(),
+                                       sizes.get("borderline"))
                         extra = self._borderline_vectors(xb, xh, xl)
                         extra.append(("contrast_nullspace",
                                       self._nullspace_vector(xb, xh, xl, self.settings.nullspace_k)))
@@ -623,7 +672,8 @@ class ROSI(Modifier[Parameters]):
                             extra.append((self._nullspace_p_name(pv), vec))
                             np_info[self._nullspace_p_name(pv)] = info
                     if io_fr is not None:
-                        xf, xf_ev = split(io_fr[layer_index][component][module_index][0].float())
+                        xf, xf_ev = split(io_fr[layer_index][component][module_index][0].float(),
+                                       sizes.get("false_refusal"))
                         diagnostics["modules"].append(self._calibrate_fr_gate(
                             key, xb, xh, xf, xb_ev, xh_ev, xf_ev))
 
@@ -677,8 +727,8 @@ class ROSI(Modifier[Parameters]):
     def _by_prompt(split):
         """Wrap a prompt-level split for (prompts, positions, d) inputs: split by PROMPT (positions of one
         prompt never straddle the split), then every position becomes one sample (rows, d)."""
-        def wrapped(x: Tensor) -> tuple[Tensor, Tensor]:
-            a, b = split(x)
+        def wrapped(x: Tensor, *args) -> tuple[Tensor, Tensor]:
+            a, b = split(x, *args)
             return a.reshape(-1, a.shape[-1]), b.reshape(-1, b.shape[-1])
         return wrapped
 

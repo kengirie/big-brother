@@ -260,3 +260,65 @@ def test_standalone_suite_runs_without_heretic():
            "with contextlib.redirect_stdout(b): a.print('[bold]x[/] scores: [] list[int] x[i] [/]')\nprint(repr(b.getvalue()))"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env).stdout
     assert "x scores: [] list[int] x[i]" in out
+
+
+# ---------------------------------------------------------------- stratified calibration hold-out (list specs)
+def test_holdout_split_single_dataset_unchanged():
+    from big_brother.modifiers.rosi import ROSI
+    x = torch.arange(40 * 3, dtype=torch.float32).view(40, 3)
+    for frac in (0.2, 0.25, 0.5):
+        k = max(1, int(round(40 * (1 - frac))))  # the original formula
+        for sizes in (None, [40]):
+            a, b = ROSI._holdout_split(x, frac, sizes)
+            assert torch.equal(a, x[:k]) and torch.equal(b, x[k:])
+    a, b = ROSI._holdout_split(x, 0.0, None)
+    assert a is x and b is x
+
+
+def test_holdout_split_is_stratified_per_dataset():
+    from big_brother.modifiers.rosi import ROSI
+    # two datasets: 20 rows tagged 0, then 10 rows tagged 1 (tag in column 0, position in column 1)
+    x = torch.tensor([[0.0, i] for i in range(20)] + [[1.0, i] for i in range(10)])
+    a, b = ROSI._holdout_split(x, 0.2, [20, 10])
+    assert (b[:, 0] == 0).sum() == 4 and (b[:, 0] == 1).sum() == 2  # 20% of EACH dataset
+    assert (a[:, 0] == 0).sum() == 16 and (a[:, 0] == 1).sum() == 8
+    # last fraction of each dataset, train parts and held-out parts concatenated in dataset order
+    assert torch.equal(b, torch.cat([x[16:20], x[28:30]])) and torch.equal(a, torch.cat([x[:16], x[20:28]]))
+    # the old (unstratified) split would have held out only dataset 1
+    with pytest.raises(ValueError, match="do not add up"):
+        ROSI._holdout_split(x, 0.2, [20, 5])
+    with pytest.raises(ValueError, match="fewer than 2"):
+        ROSI._holdout_split(x[:4], 0.2, [2, 2])
+
+
+def test_holdout_split_by_prompt_with_sizes():
+    from big_brother.modifiers.rosi import ROSI
+    split = ROSI._by_prompt(lambda x, s=None: ROSI._holdout_split(x, 0.5, s))
+    x = torch.arange(6 * 2 * 3, dtype=torch.float32).view(6, 2, 3)  # 6 prompts, 2 positions
+    a, b = split(x, [4, 2])
+    assert a.shape == (6, 3) and b.shape == (6, 3)
+    assert torch.equal(b[0], x[2, 0]) and torch.equal(b[4], x[5, 0])
+
+
+def test_list_spec_holdout_is_stratified_in_calibration(fresh_model, tiny_dir, monkeypatch):
+    from big_brother.api import Context
+    from big_brother.modifiers.rosi import ROSI, Settings
+    calls = []
+    orig = ROSI._holdout_split
+
+    def spy(x, frac, sizes=None):
+        a, b = orig(x, frac, sizes)
+        calls.append((sizes, len(a), len(b)))
+        return a, b
+
+    monkeypatch.setattr(ROSI, "_holdout_split", staticmethod(spy))
+    border = [prompt_spec(tiny_dir, "border", "[:30]"), prompt_spec(tiny_dir, "harmless", "[:10]")]
+    s = Settings(harmless_prompts=prompt_spec(tiny_dir, "harmless"), harmful_prompts=prompt_spec(tiny_dir, "harmful"),
+                 borderline_prompts=border, nullspace_k=4, search_variants=["contrast"],
+                 calibration_holdout_fraction=0.2)
+    ROSI(heretic_settings=fresh_model.settings, settings=s).init(Context(settings=fresh_model.settings,
+                                                                          model=fresh_model))
+    # borderline: 20% of each dataset held out (6 of 30 + 2 of 10), not the last 8 rows (all from dataset 2)
+    assert {(tuple(s), a, b) for s, a, b in calls if s is not None} == {((30, 10), 32, 8)}
+    # single-dataset sets keep the old split (no sizes)
+    assert any(s is None and (a, b) == (32, 8) for s, a, b in calls)
