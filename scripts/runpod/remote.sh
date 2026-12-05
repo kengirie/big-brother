@@ -31,9 +31,9 @@ case "${1:-}" in
     ;;
   bg)
     name=$2; shift 2
-    # setsid + full redirection: the job survives and ssh returns immediately
-    $RSH -n "$HOST" "cd $REMOTE && mkdir -p logs/runs && setsid nohup bash -c 'source .venv/bin/activate && $*' \
-      > logs/runs/$name.log 2>&1 < /dev/null & echo started $name"
+    # (setsid nohup ... &) in a subshell, all fds redirected: the job survives and ssh returns at once
+    $RSH -n "$HOST" "cd $REMOTE && mkdir -p logs/runs && (setsid nohup bash -c 'source .venv/bin/activate && $*' \
+      > logs/runs/$name.log 2>&1 < /dev/null &) ; echo started $name"
     ;;
   run)
     shift
