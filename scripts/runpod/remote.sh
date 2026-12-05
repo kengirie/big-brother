@@ -3,11 +3,13 @@
 #   scripts/runpod/remote.sh push            # rsync code + prompt data (no venv/models/logs) to the pod
 #   scripts/runpod/remote.sh setup           # install env on the pod (official models only)
 #   scripts/runpod/remote.sh run "<cmd>"     # run a command in /workspace/big-brother on the pod
-#   scripts/runpod/remote.sh pull            # copy outputs/ and logs/ back to the Mac
+#   scripts/runpod/remote.sh pull [PATH...]  # copy outputs/ and logs/ (or the given paths) back to the Mac;
+#                                            # never overwrites newer local files (rsync --update)
+# With several pods, choose one with BB_POD=<name> (see `pod.py status`).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 PY=.venv-runpod/bin/python
-SSH_CMD=$($PY scripts/runpod/pod.py ssh)          # e.g. ssh -o ... -i KEY -p PORT root@IP
+SSH_CMD=$($PY scripts/runpod/pod.py ssh ${BB_POD:-})   # e.g. ssh -o ... -i KEY -p PORT root@IP
 read -r -a SSH <<<"$SSH_CMD"
 PORT=$(echo "$SSH_CMD" | sed -E 's/.*-p ([0-9]+).*/\1/')
 HOST=$(echo "$SSH_CMD" | awk '{print $NF}')
@@ -19,6 +21,7 @@ case "${1:-}" in
   push)
     rsync -az --delete -e "$RSH" \
       --exclude .venv --exclude .venv-runpod --exclude mutants --exclude models --exclude logs \
+      --exclude /outputs --exclude dist \
       --exclude 'outputs/checkpoints/*-heretic*' --exclude .git --exclude __pycache__ --exclude .coverage \
       ./ "$HOST:$REMOTE/"
     ;;
@@ -30,9 +33,14 @@ case "${1:-}" in
     $RSH "$HOST" "cd $REMOTE && source .venv/bin/activate && $*"
     ;;
   pull)
-    mkdir -p outputs logs
-    rsync -az -e "$RSH" "$HOST:$REMOTE/outputs/" outputs/
-    rsync -az -e "$RSH" "$HOST:$REMOTE/logs/" logs/runpod/
+    shift
+    mkdir -p outputs logs/runpod
+    if [ "$#" -gt 0 ]; then
+      for p in "$@"; do mkdir -p "$p"; rsync -azu -e "$RSH" "$HOST:$REMOTE/$p/" "$p/"; done
+    else
+      rsync -azu -e "$RSH" "$HOST:$REMOTE/outputs/" outputs/
+      rsync -azu -e "$RSH" "$HOST:$REMOTE/logs/" logs/runpod/
+    fi
     ;;
   *)
     echo "usage: $0 push|setup|run <cmd>|pull"; exit 2 ;;
