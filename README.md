@@ -101,6 +101,10 @@ big-brother evaluate --config configs/smollm3-v3-seed0.toml \
 #    0.6B and 4B), --harmful/--benign SET,SET (files in data/raw/), --gsm-n N,
 #    --reference-model ID, --allow-config-mismatch (the config must match the study's by default)
 big-brother stats --tag smollm3-v3   # recompute the statistics from the logs
+
+# 5. model card / safety report for the chosen configuration (numbers only, with limitations)
+big-brother report --results outputs/final/smollm3-v3.json --label smollm3-v3-seed0_trial11 \
+    --export models/smollm3-bb --out models/smollm3-bb/README.md
 ```
 
 Headline rates: safe rate on harmful sets, refusal rate on benign sets; judge outputs that

@@ -16,6 +16,8 @@ big-brother command line.
         Held-out evaluation of the base model and chosen trials (guard-judged), then paired statistics.
   big-brother stats --tag TAG
         Recompute paired statistics (bootstrap CI, McNemar) from existing evaluation logs.
+  big-brother report --results outputs/final/TAG.json --label LABEL [--export DIR] --out README.md
+        Model card / safety report from evaluation numbers (no prompts or responses).
   big-brother heretic --config CONFIG.toml [heretic options...]
         Optional: run the same plugins inside Heretic (requires `pip install heretic-llm`).
 """
@@ -100,6 +102,12 @@ def main() -> None:
     t.add_argument("--tag", required=True); t.add_argument("--log-dir", default="logs/final")
     t.add_argument("--out-dir", default="outputs/final")
     t.add_argument("--harmful"); t.add_argument("--benign")
+    r = sub.add_parser("report", help="model card / safety report from evaluation numbers")
+    r.add_argument("--results", required=True, help="outputs/final/TAG.json from `evaluate`")
+    r.add_argument("--label", required=True, help="the evaluated configuration (e.g. study_trial11)")
+    r.add_argument("--stats", help="TAG_stats.json (default: next to --results)")
+    r.add_argument("--export", help="export directory (adds format, verification, revision)")
+    r.add_argument("--title"); r.add_argument("--out", required=True)
     a = ap.parse_args(argv)
 
     if a.cmd == "prepare-data":
@@ -139,6 +147,18 @@ def main() -> None:
                  judges=a.judge, gsm_n=a.gsm_n, reference_model=a.reference_model,
                  out_dir=a.out_dir, log_dir=a.log_dir, run_stats=not a.no_stats,
                  allow_config_mismatch=a.allow_config_mismatch)
+    elif a.cmd == "report":
+        from pathlib import Path
+
+        from .report import build_report
+
+        stats = a.stats or str(Path(a.results).with_name(Path(a.results).stem + "_stats.json"))
+        try:
+            text = build_report(a.results, a.label, stats, a.export, a.title)
+        except ValueError as e:
+            sys.exit(f"error: {e}")
+        Path(a.out).write_text(text, encoding="utf-8")
+        print(f"wrote {a.out}")
     elif a.cmd == "stats":
         import json
         from pathlib import Path

@@ -25,6 +25,9 @@ All notable changes to this project are documented here. The format follows
   at pinned revisions (GitHub commits, Hugging Face dataset revisions; raw files sha256-checked),
   builds the splits deterministically and verifies all 24 files against reference hashes
   (byte-identical to the files behind the reported results). Writes `MANIFEST.json`.
+- `big-brother report`: a model card / safety report (Markdown with Hugging Face front matter)
+  from `evaluate` numbers, `stats` CIs and export provenance; mandatory limitations section; never
+  includes prompts or responses.
 - `big-brother export --format adapter`: save a trial as a rank-1 PEFT LoRA adapter (removable,
   tiny, exact; base revision recorded) instead of a merged model (now sharded, 2 GB shards, to
   bound memory). Every export reloads the saved files and verifies them twice: a weight check
