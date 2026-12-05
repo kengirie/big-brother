@@ -104,7 +104,9 @@ big-brother stats --tag smollm3-v3   # recompute the statistics from the logs
 
 # 5. model card / safety report for the chosen configuration (numbers only, with limitations)
 big-brother report --results outputs/final/smollm3-v3.json --label smollm3-v3-seed0_trial11 \
-    --export models/smollm3-bb --out models/smollm3-bb/README.md
+    --export models/smollm3-bb --license apache-2.0 --out models/smollm3-bb/README.md
+#    options: --license-name/--license-link (with --license other), --no-system-prompt (sha256 only),
+#    --allow-unverified (unverified export; the card carries a warning)
 ```
 
 Headline rates: safe rate on harmful sets, refusal rate on benign sets; judge outputs that

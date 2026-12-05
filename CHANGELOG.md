@@ -27,7 +27,13 @@ All notable changes to this project are documented here. The format follows
   (byte-identical to the files behind the reported results). Writes `MANIFEST.json`.
 - `big-brother report`: a model card / safety report (Markdown with Hugging Face front matter)
   from `evaluate` numbers, `stats` CIs and export provenance; mandatory limitations section; never
-  includes prompts or responses.
+  includes prompts or responses. States only what the files support: the recorded rating rule
+  (older files: the lenient rule), the edit variant from the export (gated only if it has a gate),
+  held-out claims only for the default sets, statistics only if they match the results (with n,
+  strict safe rate, McNemar caveats). Rejects `--label base`, exports from another trial, study,
+  base model or revision, and unverified exports (unless `--allow-unverified`, then warned at the
+  top); local model paths are not written to the card. `--license`, `--no-system-prompt`; adds
+  intended use, usage, edit details, export verification numbers and reproduce commands.
 - `big-brother export --format adapter`: save a trial as a rank-1 PEFT LoRA adapter (removable,
   tiny, exact; base revision recorded) instead of a merged model (now sharded, 2 GB shards, to
   bound memory). Every export reloads the saved files and verifies them twice: a weight check
