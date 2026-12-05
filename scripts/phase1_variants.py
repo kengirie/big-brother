@@ -18,7 +18,7 @@ from pathlib import Path
 from big_brother.harness import first_token_logprobs, kl_divergence, make_context, read_prompts
 from big_brother.judge import GuardJudge
 from big_brother.modifiers.rosi import (
-    ROSI, InputVector, Parameters, Settings as RosiSettings, StrengthDistribution, StrengthMode,
+    ROSI, Parameters, Settings as RosiSettings, StrengthDistribution, StrengthMode,
 )
 
 ap = argparse.ArgumentParser()

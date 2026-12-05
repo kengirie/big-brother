@@ -5,7 +5,7 @@ import sys
 import pytest
 import torch
 
-from big_brother.api import Context, Prompt
+from big_brother.api import Context
 
 pytestmark = pytest.mark.model
 

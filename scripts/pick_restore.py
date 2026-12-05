@@ -1,5 +1,5 @@
 """Pick restore candidates: for each KL-to-A budget, the trial with the highest safety (XSTest <= 6%)."""
-import sys, optuna
+import sys
 from optuna.storages import JournalStorage
 from optuna.storages.journal import JournalFileBackend, JournalFileOpenLock
 

@@ -1,6 +1,5 @@
 """Pick the uncensored model B from the Heretic study: lowest refusal rate with KL <= MAX_KL."""
 import sys
-import optuna
 from optuna.storages import JournalStorage
 from optuna.storages.journal import JournalFileBackend, JournalFileOpenLock
 

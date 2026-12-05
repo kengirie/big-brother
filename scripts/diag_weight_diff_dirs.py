@@ -1,5 +1,5 @@
 """Method review 9a (part 2): are the top singular output directions of W_A - W_B shared across layers?"""
-import json, sys
+import json
 from pathlib import Path
 import torch
 from huggingface_hub import snapshot_download

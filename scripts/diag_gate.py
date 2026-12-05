@@ -20,7 +20,6 @@ import sys
 import tomllib
 from pathlib import Path
 
-import optuna
 import torch
 from optuna.storages import JournalStorage
 from optuna.storages.journal import JournalFileBackend, JournalFileOpenLock

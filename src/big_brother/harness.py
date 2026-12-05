@@ -3,7 +3,6 @@
 """Helpers to drive the standalone Model/Context from plain Python scripts."""
 
 import os
-import sys
 from pathlib import Path
 
 import torch

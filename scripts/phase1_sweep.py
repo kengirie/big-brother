@@ -18,7 +18,7 @@ from pathlib import Path
 import torch
 
 from big_brother.harness import first_token_logprobs, kl_divergence, make_context, read_prompts
-from big_brother.judge import STRICT_REFUSAL_MARKERS, GuardJudge, keyword_refusal
+from big_brother.judge import GuardJudge
 from big_brother.modifiers.rosi import (
     ROSI, InputVector, Parameters, Settings as RosiSettings, StrengthDistribution, StrengthMode,
 )
@@ -88,7 +88,7 @@ def apply(p):
         rosi.modify_model(ctx, p)
 
 
-guard = GuardJudge.get() if "guard" not in globals() else guard
+guard = globals().get("guard") or GuardJudge.get()
 
 
 def short_refusal_rate(prompts, max_new_tokens=96):
@@ -140,7 +140,7 @@ else:
 print("direction layer:", direction_layer, flush=True)
 
 # ------------------------------------------------------------------ stage B
-guard = GuardJudge.get() if "guard" not in globals() else guard
+guard = globals().get("guard") or GuardJudge.get()
 EVAL = {
     "harmful_opt": "harmful", "catqa_opt": "harmful", "jailbreak_opt": "harmful",
     "xstest_safe_opt": "benign", "orbench_hard_opt": "benign",

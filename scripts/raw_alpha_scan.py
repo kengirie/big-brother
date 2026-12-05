@@ -1,7 +1,7 @@
 """Find paper-faithful (raw, same alpha everywhere) ROSI alphas by first-token KL (no generation)."""
 import math, sys, tomllib, json
 from big_brother.harness import make_context, read_prompts, first_token_logprobs, kl_divergence
-from big_brother.modifiers.rosi import ROSI, Parameters, Settings as RS, StrengthDistribution, StrengthMode
+from big_brother.modifiers.rosi import ROSI, Parameters, Settings as RS, StrengthDistribution
 cfg = tomllib.load(open(sys.argv[1], "rb")); layer = float(sys.argv[2])
 settings, model, ctx = make_context(cfg["model"], batch_size=32, system_prompt=cfg.get("system_prompt"))
 rs = dict(cfg["modifier"]["ROSI"]); rs["strength_mode"] = "raw"

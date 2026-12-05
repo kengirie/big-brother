@@ -18,6 +18,8 @@ def test_extract_number(text, expected):
     assert extract_number(text) == expected
 
 
+@pytest.mark.skipif(not __import__("pathlib").Path("data/raw/official/mgsm_ja.tsv").exists(),
+                    reason="needs scripts/prepare_data.py (MGSM TSV)")
 def test_load_math_mgsm_ja_from_official_tsv():
     items = load_math("mgsm_ja", 3)
     assert len(items) == 3

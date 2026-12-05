@@ -1,6 +1,6 @@
 """Smoke/unit test of ROSI on a tiny randomly initialised Qwen3 model (no weights download).
 Usage: python tests/test_rosi_tiny.py <scratch_dir>"""
-import os, sys, math, tempfile, torch
+import sys, math, torch
 from pathlib import Path
 from transformers import Qwen3Config, Qwen3ForCausalLM, AutoTokenizer
 tmp = Path(sys.argv[1]); mdir = tmp / "tiny-qwen3"

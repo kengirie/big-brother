@@ -554,7 +554,7 @@ class ROSI(Modifier[Parameters]):
         other.eval()
         tok = model.tokenizer
 
-        def means(prompts: list[Prompt]) -> Tensor:
+        def means(prompts: list[Prompt], net) -> Tensor:
             total, n = None, 0
             bs = model.settings.batch_size or 16
             for i in range(0, len(prompts), bs):
@@ -564,8 +564,8 @@ class ROSI(Modifier[Parameters]):
                 texts = tok.apply_chat_template(chats, add_generation_prompt=True, tokenize=False)
                 if model.settings.response_prefix:
                     texts = [t + model.settings.response_prefix for t in texts]
-                enc = tok(texts, return_tensors="pt", padding=True, return_token_type_ids=False).to(other.device)
-                out = other(**enc, output_hidden_states=True, use_cache=False)
+                enc = tok(texts, return_tensors="pt", padding=True, return_token_type_ids=False).to(net.device)
+                out = net(**enc, output_hidden_states=True, use_cache=False)
                 # left padding: the last position is the last prompt token
                 # MPS has no float64: move to CPU before upcasting.
                 h = torch.stack([hs[:, -1, :] for hs in out.hidden_states], dim=1).float().cpu().double().sum(0)
@@ -573,7 +573,7 @@ class ROSI(Modifier[Parameters]):
                 n += len(batch)
             return (total / n).float()
 
-        d = F.normalize(means(harmful) - means(harmless), p=2, dim=1)
+        d = F.normalize(means(harmful, other) - means(harmless, other), p=2, dim=1)
         del other
         gc.collect()
         if torch.backends.mps.is_available():

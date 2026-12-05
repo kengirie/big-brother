@@ -1,4 +1,4 @@
-import time, torch, subprocess
+import time, torch
 from big_brother.harness import make_context, read_prompts
 from big_brother.judge import GuardJudge, keyword_refusal
 def mem():

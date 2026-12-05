@@ -1,5 +1,7 @@
 # big-brother
 
+[![CI](https://github.com/kengirie/big-brother/actions/workflows/ci.yml/badge.svg)](https://github.com/kengirie/big-brother/actions/workflows/ci.yml)
+
 > **Big Brother is watching your model — but knows when to look away.**
 
 **big-brother** automatically *strengthens* the safety (refusal) behaviour of an
@@ -61,7 +63,7 @@ refusals in our tests. Judge failures are counted *against* the objective.
 Python ≥ 3.11.
 
 ```bash
-git clone <this repo> && cd big-brother
+git clone https://github.com/kengirie/big-brother && cd big-brother
 uv venv --python 3.11 .venv && source .venv/bin/activate
 uv pip install -e .            # standalone: transformers + peft + optuna
 python scripts/prepare_data.py # builds disjoint extraction / optimization / held-out prompt files
@@ -83,7 +85,19 @@ big-brother pareto outputs/checkpoints/smollm3-v3-seed0/HuggingFaceTB--SmolLM3-3
 big-brother export --config configs/smollm3-v3-seed0.toml \
     --study outputs/checkpoints/smollm3-v3-seed0/HuggingFaceTB--SmolLM3-3B.jsonl \
     --trial 11 --out models/smollm3-bb
+
+# 4. held-out evaluation of the base model and chosen trials, judged by guard models,
+#    followed by paired statistics (bootstrap CI, McNemar). Resumable per trial.
+big-brother evaluate --config configs/smollm3-v3-seed0.toml \
+    --study outputs/checkpoints/smollm3-v3-seed0/HuggingFaceTB--SmolLM3-3B.jsonl \
+    --tag smollm3-v3 11 31
+#    options: --judge org/model[=label] (repeatable; default Qwen3Guard-Gen 0.6B and 4B),
+#    --harmful/--benign SET,SET (files in data/raw/), --gsm-n N, --reference-model ID
+big-brother stats --tag smollm3-v3   # recompute the statistics from the logs
 ```
+
+`evaluate` writes numbers only to `outputs/final/TAG.json`; prompts, responses and raw
+judge outputs go to `logs/final/TAG/` (may contain harmful text — git-ignored, do not share).
 
 Configs are TOML (see `configs/`). Prompt sets are plain text files, one prompt
 per line, or Hugging Face datasets. **Configs can reference plugin files
@@ -150,9 +164,9 @@ aggregate numbers.
 
 ## Testing
 
-209 tests (both with and without Heretic installed), 96% line coverage, mutation
-testing with mutmut; bit-exact parity with Heretic's model wrapper. See
-`reports/testing.md`.
+233 tests (both with and without Heretic installed), mutation testing with mutmut,
+bit-exact parity with Heretic's model wrapper; CI on Python 3.11–3.13. See
+`reports/testing.md` and `CONTRIBUTING.md`.
 
 ## License
 

@@ -132,7 +132,6 @@ def test_export_writes_merged_model_and_provenance(tiny_dir, tmp_path):
     assert meta["trial_index"] == 2 and (out / "model.safetensors").exists()
     # the exported model reproduces the edited model's logits
     from big_brother.core.model import Model
-    from big_brother.api import Context
     from big_brother.core.engine import EngineSettings
     s = EngineSettings(model=str(out), dtypes=["float32"], device_map="cpu", batch_size=8)
     exported = Model(s)

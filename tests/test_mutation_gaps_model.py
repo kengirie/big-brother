@@ -5,7 +5,6 @@ import math
 import optuna
 import pytest
 import torch
-import torch.nn.functional as F
 
 from big_brother.api import Context
 from big_brother.modifiers.rosi import ROSI, Parameters, Settings, StrengthDistribution, StrengthMode

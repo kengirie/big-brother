@@ -1,5 +1,4 @@
-import json, sys
-import optuna
+import sys
 import matplotlib; matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from optuna.storages import JournalStorage

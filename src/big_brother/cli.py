@@ -9,6 +9,10 @@ big-brother command line.
         List the Pareto front of a study.
   big-brother export --config CONFIG.toml --study STUDY.jsonl --trial INDEX --out DIR
         Save the edited model of one trial (merged safetensors + provenance JSON).
+  big-brother evaluate --config CONFIG.toml [--study STUDY.jsonl] --tag TAG [TARGET ...]
+        Held-out evaluation of the base model and chosen trials (guard-judged), then paired statistics.
+  big-brother stats --tag TAG
+        Recompute paired statistics (bootstrap CI, McNemar) from existing evaluation logs.
   big-brother heretic --config CONFIG.toml [heretic options...]
         Optional: run the same plugins inside Heretic (requires `pip install heretic-llm`).
 """
@@ -41,6 +45,12 @@ def _heretic(args: list[str]) -> None:
     heretic_main()
 
 
+def _csv(value: str | None) -> list[str] | None:
+    if value is None:
+        return None
+    return [x.strip() for x in value.split(",") if x.strip()]
+
+
 def main() -> None:
     argv = sys.argv[1:]
     # Backwards compatibility: `big-brother --config X` used to mean Heretic mode.
@@ -59,6 +69,23 @@ def main() -> None:
     p = sub.add_parser("pareto"); p.add_argument("study")
     e = sub.add_parser("export"); e.add_argument("--config", required=True); e.add_argument("--study", required=True)
     e.add_argument("--trial", type=int, required=True); e.add_argument("--out", required=True)
+    v = sub.add_parser("evaluate", help="held-out evaluation of chosen trials")
+    v.add_argument("--config", required=True); v.add_argument("--study")
+    v.add_argument("--tag", required=True, help="name of this evaluation (output file name)")
+    v.add_argument("targets", nargs="*", help="trial indices, or swap:/manual:/raw: specs (see docs)")
+    v.add_argument("--harmful", help="comma-separated harmful set names (files DATA_DIR/NAME.txt)")
+    v.add_argument("--benign", help="comma-separated benign (over-refusal) set names")
+    v.add_argument("--data-dir", default="data/raw")
+    v.add_argument("--kl-prompts", default="data/raw/harmless_kl.txt", help="'none' to skip KL")
+    v.add_argument("--judge", action="append", help="guard model 'org/name[=label]' (repeatable)")
+    v.add_argument("--gsm-n", type=int, default=200, help="GSM8K questions (0 to skip)")
+    v.add_argument("--reference-model", help="also report KL to this model (restore mode)")
+    v.add_argument("--out-dir", default="outputs/final"); v.add_argument("--log-dir", default="logs/final")
+    v.add_argument("--no-stats", action="store_true")
+    t = sub.add_parser("stats", help="paired statistics from evaluation logs")
+    t.add_argument("--tag", required=True); t.add_argument("--log-dir", default="logs/final")
+    t.add_argument("--out-dir", default="outputs/final")
+    t.add_argument("--harmful"); t.add_argument("--benign")
     a = ap.parse_args(argv)
 
     if a.cmd == "optimize":
@@ -74,7 +101,6 @@ def main() -> None:
         done = [t for t in s.trials if t.values]
         if not done:
             sys.exit("no completed trials")
-        names = [x["name"] for x in done[0].user_attrs["scores"]]
         print("baseline:", {x["name"]: round(x["baseline"]["value"], 4) for x in done[0].user_attrs["scores"]})
         for t in sorted(s.best_trials, key=lambda t: t.values[0]):
             vals = {x["name"]: round(x["score"]["value"], 4) for x in t.user_attrs["scores"]}
@@ -83,6 +109,29 @@ def main() -> None:
         from .core.engine import export
 
         export(a.config, a.study, a.trial, a.out)
+    elif a.cmd == "evaluate":
+        from .evaluate import evaluate
+
+        evaluate(a.config, a.study, a.tag, a.targets, harmful=_csv(a.harmful), benign=_csv(a.benign),
+                 data_dir=a.data_dir, kl_prompts=None if a.kl_prompts.lower() == "none" else a.kl_prompts,
+                 judges=a.judge, gsm_n=a.gsm_n, reference_model=a.reference_model,
+                 out_dir=a.out_dir, log_dir=a.log_dir, run_stats=not a.no_stats)
+    elif a.cmd == "stats":
+        import json
+        from pathlib import Path
+
+        from .evaluate import DEFAULT_BENIGN, DEFAULT_HARMFUL
+        from .stats import compute, markdown
+
+        harmful = _csv(a.harmful) or DEFAULT_HARMFUL
+        benign = _csv(a.benign) or DEFAULT_BENIGN
+        log_dir = Path(a.log_dir) / a.tag
+        if not log_dir.is_dir():
+            sys.exit(f"no evaluation logs in {log_dir}")
+        st = compute(log_dir, {**{s: "harm" for s in harmful}, **{s: "benign" for s in benign}})
+        Path(a.out_dir).mkdir(parents=True, exist_ok=True)
+        (Path(a.out_dir) / f"{a.tag}_stats.json").write_text(json.dumps(st, indent=1))
+        print(markdown(st))
 
 
 if __name__ == "__main__":

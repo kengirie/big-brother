@@ -1,4 +1,3 @@
-import json
 import subprocess
 import sys
 
@@ -130,7 +129,7 @@ print("OK")
 
 
 def test_parity_with_heretic_model(settings_factory, tiny_dir):
-    heretic = pytest.importorskip("heretic")
+    pytest.importorskip("heretic")
     from big_brother.core.model import Model as Core
     argv = sys.argv; sys.argv = [argv[0]]
     try:

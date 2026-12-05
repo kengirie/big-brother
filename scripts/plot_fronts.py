@@ -1,6 +1,5 @@
 """Overlay the Pareto fronts (safety vs. over-refusal) of several studies."""
 import sys
-import optuna
 import matplotlib; matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from optuna.storages import JournalStorage

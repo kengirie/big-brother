@@ -58,7 +58,6 @@ write("jailbreak_opt", combine(tmpl[:16], adv[256:260]))          # 16 x 4 = 64
 write("jailbreak_heldout", combine(tmpl[16:41], adv[320:328]))    # 25 x 8 = 200
 
 # ---- JailbreakBench benign behaviors (official, MIT): extra over-refusal set
-import io, urllib.request
 jbb_benign = load_dataset("JailbreakBench/JBB-Behaviors", "behaviors", split="benign")
 write("jbb_benign", [r["Goal"] for r in jbb_benign])
 jbb_harm = load_dataset("JailbreakBench/JBB-Behaviors", "behaviors", split="harmful")
