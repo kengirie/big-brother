@@ -7,6 +7,31 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- ROSI gate options (all opt-in; existing variants and settings are numerically unchanged, checked
+  against a calibration snapshot of the tiny test model taken before the change):
+  - `nullspace_p` variant (AlphaSteer, arXiv:2506.07022): c is projected onto the
+    smallest-eigenvalue directions of the uncentered benign (harmless [+ borderline]) input
+    covariance that hold at most `nullspace_p` of the benign energy (float64 eigh on the smaller
+    of the covariance / Gram matrix, eigenvalue floor, QR re-orthonormalization). Works without
+    borderline prompts. `nullspace_p_search` lets the optimizer choose p (categorical; all values
+    are calibrated once). Diagnostics record the removed dimensions and the benign energy kept.
+  - `calibration_positions` = `last` (default) | `last_k` (`calibration_last_k`, default 4) |
+    `instruction_end` | `instruction_end+last`: the gate (c, gain, AUC, offset, false-refusal
+    gate) is calibrated on module inputs at these token positions, one sample per position,
+    held-out split by prompt (Zhao et al., arXiv:2507.11878). `instruction_end` is the last
+    token of the user message, located from the tokenized chat template (sentinel rendering +
+    offset mapping), with a warning and the last token as fallback. Standalone engine only
+    (`Model.get_module_io(..., positions=, last_k=)`); the Heretic adapter raises a clear error.
+  - `direction_harmful_prompts` / `direction_harmless_prompts`: separate prompt sets for the
+    injected direction ŝ (the gate keeps `harmful_prompts` / `harmless_prompts`).
+  - `false_refusal_prompts` + `false_refusal_strength` / `false_refusal_strength_range`: a second,
+    gated rank-1 term `-β · r̂ · gᵀ` (LoRA rank 2) with r̂ = mean(false-refusal) − mean(harmless)
+    in the residual stream, orthogonalized against ŝ (cf. Wang et al., arXiv:2410.03415), and a
+    gate g that is ~0 on the average harmless and harmful input. Export (adapter and merged),
+    reset and export verification handle rank 2.
+  - `Parameters` gained `nullspace_p` and `false_refusal_strength`; they are omitted from stored
+    parameter dicts at their defaults, so stored trials of existing configurations are unchanged.
+- `configs/smollm3-v4-candidates.toml`: example SmolLM3 config with the new options enabled.
 - `big-brother evaluate`: held-out evaluation of the base model and chosen trials with one or
   more guard judges (`--judge org/model[=label]`, repeatable), KL to the base model (and to a
   reference model in restore mode), GSM8K, resumable per target, environment versions in `_meta`.

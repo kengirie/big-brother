@@ -50,10 +50,16 @@
 - Heretic：Optuna による多目的最適化。拒否を取り除く方向だけを扱う
 - 拒否を強める方向で、過剰拒否も含めて多目的に自動最適化するツールや論文は見つからなかった
 
-## README の「関連研究・クレジット」の文案
-**日本語：** big-brother は ROSI（Abu Shairah et al., 2025, arXiv:2508.20766）の rank-1 安全注入を基礎にしています。入力側ベクトルは、AlphaSteer（Sheng et al., ICLR 2026, arXiv:2506.07022）と AlphaEdit（Fang et al., ICLR 2025）の零空間制約に着想を得た条件付きゲートに置き換えています。条件付きの拒否は CAST（Lee et al., ICLR 2025）、ステアリングの重み編集化は Steer2Edit（arXiv:2602.09870）と SPECTRA（arXiv:2611.10279）、拒否方向は Arditi et al.（2024）に負っています。最適化の枠組みとプラグインの基盤には Heretic（p-e-w/heretic）を使っています。改良案の一部は、別のモデル（Fable）による設計レビューから得ました。
+### ゲートの選択肢として取り入れた既存手法（2026-12、すべて任意設定）
+- `nullspace_p`：AlphaSteer（Sheng et al., arXiv:2506.07022）の零空間射影をそのまま使う。無害側の入力の共分散のうち、小さい固有値の方向だけを、エネルギーの割合 p 以下になるまで残す。
+- `calibration_positions`：Zhao et al.（arXiv:2507.11878）の「有害性は指示文の最後のトークンに出る」という知見に従い、ゲートの較正位置を選べるようにした。
+- `direction_harmful_prompts` / `direction_harmless_prompts`：足す方向 ŝ とゲートを別のデータから作る（2507.11878、LLM-VA arXiv:2601.19487 の考え方に近い）。
+- `false_refusal_prompts`：誤拒否方向（Wang et al., arXiv:2410.03415）を ŝ に直交化し、境界的な入力でだけ引く 2 本目の rank-1 項。元論文は方向の除去（ゲートなし）で、ゲートを付けたのは big-brother の変更。DDO（arXiv:2609.16204）も過剰拒否方向の除去を併用している。
 
-**English:** big-brother builds on Rank-One Safety Injection (ROSI; Abu Shairah et al., 2025, arXiv:2508.20766), replacing its static input vector with a conditional gate inspired by the null-space constraints of AlphaSteer (Sheng et al., ICLR 2026, arXiv:2506.07022) and AlphaEdit (Fang et al., ICLR 2025). Related ideas: conditional refusal steering (CAST; Lee et al., ICLR 2025), steering-to-weight editing (Steer2Edit, arXiv:2602.09870; SPECTRA, arXiv:2611.10279), and the refusal direction (Arditi et al., 2024). Optimization and plugin infrastructure: Heretic (github.com/p-e-w/heretic).
+## README の「関連研究・クレジット」の文案
+**日本語：** big-brother は ROSI（Abu Shairah et al., 2025, arXiv:2508.20766）の rank-1 安全注入を基礎にしています。入力側ベクトルは、AlphaSteer（Sheng et al., ICLR 2026, arXiv:2506.07022）と AlphaEdit（Fang et al., ICLR 2025）の零空間制約に着想を得た条件付きゲートに置き換えています。条件付きの拒否は CAST（Lee et al., ICLR 2025）、ステアリングの重み編集化は Steer2Edit（arXiv:2602.09870）と SPECTRA（arXiv:2611.10279）、拒否方向は Arditi et al.（2024）に負っています。任意のゲート設定では、AlphaSteer のエネルギー割合による零空間、Zhao et al.（arXiv:2507.11878）の指示文末尾での較正、Wang et al.（ICLR 2025, arXiv:2410.03415）の誤拒否ベクトルを取り入れています。最適化の枠組みとプラグインの基盤には Heretic（p-e-w/heretic）を使っています。改良案の一部は、別のモデル（Fable）による設計レビューから得ました。
+
+**English:** big-brother builds on Rank-One Safety Injection (ROSI; Abu Shairah et al., 2025, arXiv:2508.20766), replacing its static input vector with a conditional gate inspired by the null-space constraints of AlphaSteer (Sheng et al., ICLR 2026, arXiv:2506.07022) and AlphaEdit (Fang et al., ICLR 2025). Related ideas: conditional refusal steering (CAST; Lee et al., ICLR 2025), steering-to-weight editing (Steer2Edit, arXiv:2602.09870; SPECTRA, arXiv:2611.10279), and the refusal direction (Arditi et al., 2024). Optional gate settings adopt the energy-fraction null space of AlphaSteer, instruction-end calibration positions (Zhao et al., arXiv:2507.11878) and the false-refusal vector of Wang et al. (ICLR 2025, arXiv:2410.03415). Optimization and plugin infrastructure: Heretic (github.com/p-e-w/heretic).
 
 ## 未検証
 - DDO と、カテゴリ別の拒否方向に関する各論文（本文は読めていない）

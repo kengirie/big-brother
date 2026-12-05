@@ -209,13 +209,18 @@ class Model:
             result.append({"role": "user", "content": "\n\n".join(pending)})
         return result
 
-    def generate(self, prompts: list[Prompt], **kwargs: Any):
+    def _chat_texts(self, prompts: list[Prompt]) -> list[str]:
+        """The exact strings `generate` tokenizes (chat template + generation prompt + response prefix)."""
         chats = [self._apply_system_role([{"role": "system", "content": p.system},
                                           {"role": "user", "content": p.user}]) for p in prompts]
         texts = self.tokenizer.apply_chat_template(chats, add_generation_prompt=True, tokenize=False)
         prefix = getattr(self.settings, "response_prefix", None)
         if prefix:
             texts = [t + prefix for t in texts]
+        return texts
+
+    def generate(self, prompts: list[Prompt], **kwargs: Any):
+        texts = self._chat_texts(prompts)
         inputs = self.tokenizer(texts, return_tensors="pt", padding=True,
                                 return_token_type_ids=False).to(self.model.device)
         outputs = self.model.generate(**inputs, **kwargs, pad_token_id=self.tokenizer.pad_token_id,
@@ -261,8 +266,78 @@ class Model:
         total = sum((s for s, _ in sums[1:]), sums[0][0])
         return (total / sum(n for _, n in sums)).to(torch.float32)
 
+    # Token positions for get_module_io (besides the default "last").
+    MODULE_IO_POSITIONS = ("last", "last_k", "instruction_end", "instruction_end+last")
+
+    def _user_content_end(self, prompt: Prompt, text: str) -> int | None:
+        """Character offset (in the rendered chat `text`) just after the user message content, or None.
+
+        The template is rendered once more with a sentinel as the user content; the sentinel's offset is
+        where the user content starts (the part of the template before it does not depend on the
+        content). The rendered text must contain the user content verbatim at that offset."""
+        sentinel = "BIG_BROTHER_USER_CONTENT_SENTINEL"
+        probe = self._chat_texts([Prompt(system=prompt.system, user=sentinel)])[0]
+        start = probe.find(sentinel)
+        user = prompt.user
+        if start >= 0 and user and text[start:start + len(user)] == user:
+            return start + len(user)
+        for u in (user, user.strip()):  # templates that strip or re-wrap the content
+            if u and (i := text.rfind(u)) >= 0:
+                return i + len(u)
+        return None
+
+    def _module_io_positions(self, prompts: list[Prompt], positions: str, last_k: int) -> tuple[Tensor, Tensor]:
+        """(batch, P) indices into the left-padded sequence that `generate` builds for `prompts`,
+        and that sequence's input_ids (to check that `generate` tokenized identically)."""
+        texts = self._chat_texts(prompts)
+        enc = self.tokenizer(texts, return_tensors="pt", padding=True, return_token_type_ids=False)
+        mask = enc["attention_mask"]
+        n, T = mask.shape
+        first = (mask.cumsum(1) == 0).sum(1)  # index of the first real token (left padding)
+        last = torch.full((n,), T - 1)
+        if positions == "last_k":
+            if last_k < 1:
+                raise ValueError(f"last_k must be >= 1, got {last_k}")
+            idx = torch.arange(T - last_k, T).expand(n, last_k)
+            return torch.maximum(idx, first[:, None]), enc["input_ids"]
+        inst = last.clone()
+        fallback = 0
+        try:
+            enc_o = self.tokenizer(texts, padding=True, return_token_type_ids=False, return_offsets_mapping=True)
+            offsets = enc_o["offset_mapping"]
+        except (NotImplementedError, ValueError, TypeError):  # slow tokenizers have no offsets
+            offsets = None
+        for i, (p, text) in enumerate(zip(prompts, texts)):
+            end = self._user_content_end(p, text) if offsets is not None else None
+            hit = None
+            if end is not None:
+                for j in range(T - 1, int(first[i]) - 1, -1):
+                    a, b = offsets[i][j]
+                    if b > a and a < end:
+                        hit = j
+                        break
+            if hit is None:
+                fallback += 1
+            else:
+                inst[i] = hit
+        if fallback and not getattr(self, "_warned_instruction_end", False):
+            print(f"[yellow]warning: could not locate the end of the user message in {fallback} prompt(s) "
+                  "(slow tokenizer or a template that rewrites the content); using the last token there[/]")
+            self._warned_instruction_end = True
+        if positions == "instruction_end":
+            return inst[:, None], enc["input_ids"]
+        return torch.stack([inst, last], dim=1), enc["input_ids"]
+
     @torch.no_grad()
-    def get_module_io(self, prompts: list[Prompt]):
+    def get_module_io(self, prompts: list[Prompt], positions: str = "last", last_k: int = 1,
+                      inputs_only: bool = False):
+        """Inputs and outputs of every target module. positions="last" (default): at the last prompt
+        token, tensors (batch, d). Otherwise tensors (batch, P, d) at P positions per prompt:
+        "last_k" (the last `last_k` tokens), "instruction_end" (the last token of the user message,
+        before the template's end-of-turn / assistant header), "instruction_end+last" (both).
+        inputs_only (non-default positions only): outputs are None (saves memory)."""
+        if positions != "last":
+            return self._get_module_io_at(prompts, positions, last_k, inputs_only)
         io: list[dict] = []
         handles = []
 
@@ -285,10 +360,46 @@ class Model:
                 h.remove()
         return io
 
-    def get_module_io_batched(self, prompts: list[Prompt]):
+    @torch.no_grad()
+    def _get_module_io_at(self, prompts: list[Prompt], positions: str, last_k: int, inputs_only: bool = False):
+        if positions not in self.MODULE_IO_POSITIONS:
+            raise ValueError(f"unknown positions {positions!r} (one of {self.MODULE_IO_POSITIONS})")
+        idx_cpu, ids = self._module_io_positions(prompts, positions, last_k)
+        rows = torch.arange(idx_cpu.shape[0])[:, None]
+        io: list[dict] = []
+        handles = []
+
+        def hook_for(li: int, comp: str, mi: int) -> Callable:
+            def hook(_m, inputs, outputs):
+                while len(io) <= li:
+                    io.append({})
+                x, y = inputs[0], outputs
+                r, i = rows.to(x.device), idx_cpu.to(x.device)
+                io[li].setdefault(comp, {})[mi] = (x[r, i].detach().clone().cpu(),
+                                                   None if inputs_only else y[r, i].detach().clone().cpu())
+            return hook
+
+        for li in range(len(self.get_layers())):
+            for comp, mods in self.get_layer_modules(li).items():
+                for mi, m in enumerate(mods):
+                    handles.append(m.register_forward_hook(hook_for(li, comp, mi)))
+        try:
+            inputs, _ = self.generate(prompts, max_new_tokens=1, use_cache=False)
+        finally:
+            for h in handles:
+                h.remove()
+        if not torch.equal(inputs["input_ids"].cpu(), ids):
+            raise RuntimeError("generate() tokenized the prompts differently from the position lookup")
+        return io
+
+    def get_module_io_batched(self, prompts: list[Prompt], positions: str = "last", last_k: int = 1,
+                              inputs_only: bool = False):
         if not prompts:
             raise ValueError("prompts must not be empty")
-        batches = self._run_batches(self.get_module_io, prompts)
+        if positions == "last":
+            batches = self._run_batches(self.get_module_io, prompts)
+        else:
+            batches = self._run_batches(lambda b: self.get_module_io(b, positions, last_k, inputs_only), prompts)
         out = []
         for li in range(len(self.get_layers())):
             layer = {}
@@ -296,7 +407,8 @@ class Model:
                 layer[comp] = {}
                 for mi in batches[0][li][comp]:
                     layer[comp][mi] = (torch.cat([b[li][comp][mi][0] for b in batches]),
-                                       torch.cat([b[li][comp][mi][1] for b in batches]))
+                                       None if batches[0][li][comp][mi][1] is None
+                                       else torch.cat([b[li][comp][mi][1] for b in batches]))
             out.append(layer)
         return out
 

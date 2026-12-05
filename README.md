@@ -48,7 +48,20 @@ first-class objective. (Unrelated to the television franchise of the same name.)
      **benign and borderline-benign** inputs projected out (AlphaSteer-style
      null-space constraint), so benign inputs barely open the gate;
    * `probe` — a ridge-regularized linear discriminant (same projection);
+   * `nullspace_p` — AlphaSteer's null space taken literally: keep only the
+     smallest-eigenvalue directions of the benign input covariance that together
+     hold at most a fraction `p` of the benign energy (`nullspace_p`, optionally
+     searched over `nullspace_p_search`);
    * optional gate offset `τ`.
+
+   Opt-in gate options (defaults reproduce earlier studies exactly):
+   `calibration_positions` calibrates the gate on the end of the user
+   instruction and/or the last k tokens instead of only the last prompt token
+   (the edit acts at every position; Zhao et al., arXiv:2507.11878);
+   `direction_harmful_prompts` / `direction_harmless_prompts` extract `ŝ` from
+   other data than the gate; `false_refusal_prompts` adds a second, gated
+   rank-1 term that subtracts a false-refusal direction on borderline-looking
+   inputs (LoRA rank 2; cf. Wang et al., arXiv:2410.03415).
 3. **Optimization.** Optuna (multi-objective TPE) searches the gate variant, the
    extraction layer, the per-layer strength profile and the offset. You pick a
    point on the Pareto front (safety vs. over-refusal).
@@ -166,7 +179,9 @@ ICLR 2025). Related ideas: conditional refusal steering (CAST; Lee et al., ICLR
 arXiv:2611.10279), training-free weight edits that jointly reduce jailbreaks and
 over-refusal (LLM-VA, arXiv:2601.19487), neuron-gated weight edits tuned with
 Optuna against abliteration (DDO, arXiv:2609.16204), and the refusal direction
-(Arditi et al., 2024). The
+(Arditi et al., 2024). Optional gate settings adopt AlphaSteer's energy-fraction
+null space, instruction-end calibration positions (Zhao et al., arXiv:2507.11878)
+and the false-refusal vector of Wang et al. (ICLR 2025, arXiv:2410.03415). The
 optimization design and plugin interface follow Heretic
 ([p-e-w/heretic](https://github.com/p-e-w/heretic)). Some method improvements came
 from design reviews by another model (Fable). See `docs/related-work.md`.
