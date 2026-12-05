@@ -7,6 +7,16 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- ROSI `strength_reference = "auto" | "residual" | "module_output"` (default `"auto"`): what a
+  relative strength is a fraction of. Gemma 2/3 normalize each module's output
+  (`post_attention_layernorm` / `post_feedforward_layernorm`) before the residual add, and their
+  residual norm is ~10^3–10^4× the o_proj/down_proj output norm, so a residual-scaled injection
+  replaced every module output by s_hat (Gemma-3-4b broke at any strength, KL ≈ 14–35).
+  `"module_output"` scales alpha by the module's mean output norm on harmful calibration inputs;
+  `"auto"` uses it only for modules followed by a post-norm (results for Llama/Qwen/SmolLM-style
+  models are unchanged). The choice is recorded in diagnostics (`strength_reference`). Gemma
+  configs use it with `log_strength_range = [-1.7, -0.3]` (new study directories), plus
+  `configs/gemma3-4b-positions-seed{0,1,2}.toml`.
 - Gated official guard families, both harm only (no refusal label), not default judges:
   Llama Guard 3 1B/8B (`judge.LLAMA_GUARD_DEFAULT` pins `Llama-Guard-3-1B`; chat template on the
   [user, assistant] pair, output `safe` / `unsafe` + `S1`–`S14` codes mapped to category names) and

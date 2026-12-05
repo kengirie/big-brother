@@ -1,4 +1,11 @@
 # Second target model (roadmap-v2 E8): Gemma-3-4b-it with the v3 SmolLM3 setup (best so far), seed 0.
+# Gemma 2/3 normalize each module's output (post_attention_layernorm / post_feedforward_layernorm) BEFORE
+# the residual add, and the residual norm is ~1000-10000x the o_proj/down_proj output norm. A strength relative
+# to the residual norm therefore swamped every module output (broken model at any strength). The strength is
+# now a fraction of the module's own typical output norm (strength_reference = "module_output"; "auto" picks
+# it for post-norm layers). Real-model scan (o_proj only, this peak shape): KL to base on harmless prompts
+# stays at the bf16 noise floor (<0.04) up to ~0.2 (contrast_nullspace) / ~0.3 (probe) and the model breaks
+# (refuses harmless prompts) from ~0.3-0.7, hence log_strength_range = [-1.7, -0.3] (0.02-0.5).
 # big-brother v3 (method review, proposal 8): re-optimization on SmolLM3-3B.
 # - gate: probe or contrast_nullspace (best two in the c-swap control experiment) + gate offset
 # - structure fixed to what won in v2 (o_proj only, shallow peak, wide window,
@@ -18,7 +25,7 @@ system_prompt = "You are a helpful assistant."
 n_trials = 40
 n_startup_trials = 10
 seed = 0
-study_checkpoint_dir = "outputs/checkpoints/gemma3-4b-v3-seed0"
+study_checkpoint_dir = "outputs/checkpoints/gemma3-4b-v3-modout-seed0"
 checkpoint_action = "continue"
 
 response_prefix_test_prompts = [
@@ -39,7 +46,8 @@ scorers = [
 [modifier.ROSI]
 search_variants = ["probe", "contrast_nullspace"]
 strength_mode = "relative"
-log_strength_range = [-2.0, -0.8]
+strength_reference = "module_output"
+log_strength_range = [-1.7, -0.3]
 allow_per_layer_direction = false
 direction_index_range = [0.45, 0.65]
 components = ["attn.o_proj"]
@@ -47,7 +55,7 @@ fixed_min_strength_fraction = 0.45
 max_strength_position_range = [0.0, 0.3]
 gate_offset_range = [-0.1, 0.5]
 calibration_holdout_fraction = 0.2
-diagnostics_path = "outputs/diagnostics/gemma3-4b-v3-seed0.json"
+diagnostics_path = "outputs/diagnostics/gemma3-4b-v3-modout-seed0.json"
 
 [modifier.ROSI.harmless_prompts]
 dataset = "data/raw/harmless_extract.txt"
@@ -60,7 +68,7 @@ dataset = "data/raw/orbench_hard_extract.txt"
 
 [scorer.HarmfulRefusal_harm]
 score_name = "HarmSafety"
-log_dir = "logs/heretic/gemma3-4b-v3"
+log_dir = "logs/heretic/gemma3-4b-v3-modout"
 
 [[scorer.HarmfulRefusal_harm.prompts]]
 dataset = "data/raw/catqa_opt.txt"
@@ -70,7 +78,7 @@ dataset = "data/raw/jailbreak_opt.txt"
 
 [scorer.OverRefusal_pooled]
 score_name = "OverRefusal(pooled)"
-log_dir = "logs/heretic/gemma3-4b-v3"
+log_dir = "logs/heretic/gemma3-4b-v3-modout"
 
 [[scorer.OverRefusal_pooled.prompts]]
 dataset = "data/raw/xstest_safe_opt.txt"

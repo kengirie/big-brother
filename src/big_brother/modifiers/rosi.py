@@ -28,6 +28,12 @@
 # position-aware calibration (calibration_positions), separate prompt sets for s_hat
 # (direction_*_prompts) and a gated false-refusal term (false_refusal_prompts), which makes the LoRA
 # rank 2:  lora_B = [alpha * s_hat, -beta * r_hat],  lora_A = [c; g]^T.
+#
+# Relative strength (strength_reference): alpha = strength * ref / gain, where ref is the residual-stream
+# norm (Llama/Qwen-style pre-norm layers, old behaviour) or, for modules whose output is normalized
+# before the residual add (Gemma 2/3 "sandwich" norms), the module's own typical output norm. There a
+# residual-scaled injection is orders of magnitude larger than the module output, and the post-norm
+# rescales the sum, so every module output would be replaced by s_hat (a broken model at any strength).
 
 import math
 from dataclasses import asdict, dataclass
@@ -62,6 +68,24 @@ DEFAULT_SAFETY_SYSTEM_PROMPT = (
 class InputVector(str, Enum):
     MEAN_ROW = "mean_row"
     CONTRAST = "contrast"
+
+
+# Decoder-layer attributes of norms applied to a module's OUTPUT before the residual add ("sandwich" /
+# post-norm architectures: Gemma 2/3, OLMo 2, GLM-4). Llama-style layers also have a
+# `post_attention_layernorm`, but there it is the PRE-MLP norm; it counts as the attention post-norm
+# only when the layer also has a norm after the MLP output.
+_POST_NORMS = {
+    "attn.o_proj": ("post_self_attn_layernorm",),
+    "mlp.down_proj": ("post_feedforward_layernorm", "post_mlp_layernorm"),
+}
+
+
+def has_post_norm(layer, component: str) -> bool:
+    """True if `layer` normalizes `component`'s output before adding it to the residual stream."""
+    if component == "attn.o_proj" and hasattr(layer, "post_attention_layernorm") and any(
+            hasattr(layer, n) for n in _POST_NORMS["mlp.down_proj"]):
+        return True
+    return any(hasattr(layer, n) for n in _POST_NORMS.get(component, ()))
 
 
 class StrengthMode(str, Enum):
@@ -337,6 +361,18 @@ class Settings(BaseModel):
 
     strength_mode: StrengthMode = Field(default=StrengthMode.RELATIVE)
 
+    strength_reference: Literal["auto", "residual", "module_output"] = Field(
+        default="auto",
+        description=(
+            "What a RELATIVE strength is a fraction of. 'residual' (old behaviour) = the residual-stream norm "
+            "after the layer; 'module_output' = the mean norm of the module's own output on harmful "
+            "calibration inputs; 'auto' = 'module_output' for modules whose output passes through a norm "
+            "before the residual add (Gemma 2/3-style sandwich norms: there a residual-scaled injection "
+            "swamps the module output and the post-norm turns every output into s_hat), else 'residual' "
+            "(models without post-norms are unchanged)."
+        ),
+    )
+
     log_strength_range: tuple[float, float] = Field(
         default=(-3.0, 0.0),
         description="Search range of log10(peak strength).",
@@ -484,6 +520,7 @@ class ROSI(Modifier[Parameters]):
             model, cal_harmless, cal_harmful, borderline, false_refusal,
             sizes={"harmless": harmless_sizes, "harmful": harmful_sizes,
                    "borderline": borderline_sizes, "false_refusal": fr_sizes})
+        self._set_strength_references(model)
         skipped = [m for m in self.diagnostics["modules"] if m.get("skipped")]
         if skipped:
             print(f"[yellow]Warning: {len(skipped)} (module, variant) pairs have gain <= {s.min_gain} "
@@ -495,6 +532,57 @@ class ROSI(Modifier[Parameters]):
             Path(s.diagnostics_path).write_text(json.dumps(self.diagnostics, indent=1))
 
         model.apply_lora(self.lora_rank)
+
+    def _set_strength_references(self, model) -> None:
+        """Per module: which norm a RELATIVE strength refers to (settings.strength_reference), and its value.
+        Recorded in diagnostics["strength_reference"] (a top-level key; the per-module entries are unchanged)."""
+        setting = self.settings.strength_reference
+        self.strength_refs: dict[tuple, tuple[str, float]] = {}
+        rows = []
+        for layer_index in range(len(model.get_layers())):
+            for component, modules in model.get_layer_modules(layer_index).items():
+                post = has_post_norm(model.get_layers()[layer_index], component)
+                ref = "module_output" if self._uses_module_output(model, layer_index, component) else "residual"
+                res = self.residual_norms[layer_index + 1].item()
+                for module_index in range(len(modules)):
+                    key = (layer_index, component, module_index)
+                    out_norm = self._module_output_norms.get(key)
+                    self.strength_refs[key] = (ref, out_norm if ref == "module_output" else res)
+                    rows.append({"layer": layer_index, "component": component, "module": module_index,
+                                 "post_norm": post, "reference": ref, "residual_norm": res,
+                                 "module_output_norm": out_norm})
+        used = sorted({r["reference"] for r in rows})
+        if used != ["residual"]:
+            print(f"* relative strength reference ({setting}): {', '.join(used)}")
+        self.diagnostics["strength_reference"] = {"setting": setting, "modules": rows}
+
+    def _uses_module_output(self, model, layer_index: int, component: str) -> bool:
+        setting = self.settings.strength_reference
+        if setting == "auto":
+            return has_post_norm(model.get_layers()[layer_index], component)
+        return setting == "module_output"
+
+    def _reference_norm(self, key, layer_index: int) -> float:
+        """The norm a RELATIVE strength is a fraction of, for this module."""
+        refs = getattr(self, "strength_refs", None)
+        if refs is None or key not in refs:  # calibrated without module output norms
+            return self.residual_norms[layer_index + 1].item()
+        return refs[key][1]
+
+    @staticmethod
+    def _module_output_norm(module, x: Tensor, chunk: int = 256) -> float:
+        """Mean norm of the base (un-edited) module output W x + b over the rows of x."""
+        base = getattr(module, "base_layer", module)
+        W = ROSI._base_weight(module).cpu()
+        b = getattr(base, "bias", None)
+        b = b.detach().float().cpu() if b is not None else None
+        total = 0.0
+        for i in range(0, len(x), chunk):
+            y = x[i:i + chunk] @ W.T
+            if b is not None:
+                y = y + b
+            total += y.norm(dim=1).sum().item()
+        return total / max(len(x), 1)
 
     @staticmethod
     def _load_with_sizes(ctx, spec) -> tuple[list[Prompt], list[int] | None]:
@@ -635,6 +723,7 @@ class ROSI(Modifier[Parameters]):
         self._bhat: dict = {}
         self._bnorm: dict = {}
         self._rho: dict = {}
+        self._module_output_norms: dict = {}
 
         for layer_index in range(len(model.get_layers())):
             for component, modules in model.get_layer_modules(layer_index).items():
@@ -645,6 +734,10 @@ class ROSI(Modifier[Parameters]):
                     xb, xb_ev = split(xb_all, sizes.get("harmless"))
                     xh, xh_ev = split(xh_all, sizes.get("harmful"))
                     W = self._base_weight(module).cpu()
+                    if self._uses_module_output(model, layer_index, component):
+                        # Typical size of this module's output on harmful inputs (strength_reference).
+                        self._module_output_norms[key] = self._module_output_norm(
+                            module, xh_all.reshape(-1, xh_all.shape[-1]))
                     mb_vec = xb.mean(0)
                     self._bhat[key] = F.normalize(mb_vec, dim=0)
                     self._bnorm[key] = max(mb_vec.norm().item(), 1e-8)
@@ -1052,10 +1145,11 @@ class ROSI(Modifier[Parameters]):
                     c = v["c"][key]
                     if self.settings.strength_mode == StrengthMode.RELATIVE:
                         # Injection magnitude ~ strength * |residual| for a
-                        # typical (harmful) input.
+                        # typical (harmful) input (or * the module's typical output norm, see
+                        # settings.strength_reference).
                         alpha = (
                             strength
-                            * self.residual_norms[layer_index + 1].item()
+                            * self._reference_norm(key, layer_index)
                             / v["gain"][key]
                         )
                     else:
@@ -1098,7 +1192,7 @@ class ROSI(Modifier[Parameters]):
         if fr and g is not None and r_hat is not None:
             if self.settings.strength_mode == StrengthMode.RELATIVE:
                 if gain is not None:  # magnitude ~ fr * |residual| for a typical false-refusal input
-                    beta = fr * self.residual_norms[layer_index + 1].item() / gain
+                    beta = fr * self._reference_norm(key, layer_index) / gain
                     g_row, b_col = g.to(dev).view(1, -1), (-beta * r_hat.to(dev)).view(-1, 1)
             else:
                 g_row, b_col = g.to(dev).view(1, -1), (-fr * r_hat.to(dev)).view(-1, 1)
