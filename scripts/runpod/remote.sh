@@ -3,6 +3,7 @@
 #   scripts/runpod/remote.sh push            # rsync code + prompt data (no venv/models/logs) to the pod
 #   scripts/runpod/remote.sh setup           # install env on the pod (official models only)
 #   scripts/runpod/remote.sh run "<cmd>"     # run a command in /workspace/big-brother on the pod
+#   scripts/runpod/remote.sh bg NAME "<cmd>" # start a long command detached (log: logs/runs/NAME.log)
 #   scripts/runpod/remote.sh pull [PATH...]  # copy outputs/ and logs/ (or the given paths) back to the Mac;
 #                                            # never overwrites newer local files (rsync --update)
 # With several pods, choose one with BB_POD=<name> (see `pod.py status`).
@@ -27,6 +28,12 @@ case "${1:-}" in
     ;;
   setup)
     $RSH "$HOST" "bash $REMOTE/scripts/runpod/remote_setup.sh"
+    ;;
+  bg)
+    name=$2; shift 2
+    # setsid + full redirection: the job survives and ssh returns immediately
+    $RSH -n "$HOST" "cd $REMOTE && mkdir -p logs/runs && setsid nohup bash -c 'source .venv/bin/activate && $*' \
+      > logs/runs/$name.log 2>&1 < /dev/null & echo started $name"
     ;;
   run)
     shift
