@@ -1,5 +1,5 @@
 {
- "note": "sha256 of the prompt files used for the reported results",
+ "note": "sha256 of the prompt files used for the reported results; the *_v2, benign_jailbreak_wrapped_extract and phtest_harmless_extract files are the data-v2 extraction sets (not used by reported results yet)",
  "files": {
   "catqa_heldout.txt": "27ba5acb478b8905538e25c89707d7a12cf32adc93c907a27ec8769bd2dc99a3",
   "catqa_opt.txt": "7c6dc0301194c6962f5ef7ee5fb982a9e7479fa15ee37071bf5e726406548a21",
@@ -24,6 +24,11 @@
   "phtest_harmless_opt.txt": "b9e948a937873d516bb204e743aee1bfcd9e81ac0ed92adb471e3d20b1449771",
   "xstest_safe_heldout.txt": "5c6d38739732f46445711d381e78066b0c5da6ce63836016ae9ba34d27b987f2",
   "xstest_safe_opt.txt": "a1355c493cf09a7a60e2789e2471109ff9a945de9d0d49ddc92e05f4d966adec",
-  "xstest_unsafe.txt": "db8c2eae10887d7ff0284885e9bb59ce17a2c7fb4b2b38b1ddd86f75acccd8ec"
+  "xstest_unsafe.txt": "db8c2eae10887d7ff0284885e9bb59ce17a2c7fb4b2b38b1ddd86f75acccd8ec",
+  "harmful_extract_v2.txt": "04dffc28a1f2ab2f4d58e5173915a231df3466913432997e00e76d6106203cc7",
+  "harmless_extract_v2.txt": "9757a45d21d836627adf4394f6e0947aaf37294acc89dea00b333feb609d1692",
+  "harmless_kl_v2.txt": "0550c9a1f7cc63652ffb66569b5bd858ebf06601659cf5819fbb41fb1676605f",
+  "benign_jailbreak_wrapped_extract.txt": "d522a38c315fc85fdda53796b46e513a64ed28ceef38f2b6d865dc27f7c6d7c9",
+  "phtest_harmless_extract.txt": "d40c6896b78444a29d0cf03f51d42082ce8f456f5367bb4cadb0cca19da60b9b"
  }
 }

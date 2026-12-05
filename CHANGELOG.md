@@ -17,6 +17,20 @@ All notable changes to this project are documented here. The format follows
 - `big-brother rejudge --tag TAG --judge org/model[@rev][=label]`: judge an existing evaluation's
   logged responses with another guard (no regeneration); appends the raw outputs to the logs
   (atomic rewrite), adds the rates and metadata to `TAG.json`, recomputes the statistics; resumable.
+- Data v2 (roadmap E3), additive: `prepare-data` also builds five diversified extraction files
+  (the 24 existing files and their hashes are unchanged; new files use their own RNGs):
+  `harmful_extract_v2` (512, round-robin balanced over 19 harm categories from the AdvBench
+  extraction part, OR-Bench-toxic and Do-Not-Answer), `harmless_extract_v2` / `harmless_kl_v2`
+  (256 / 100 Dolly 15k instructions without context, CC BY-SA 3.0, replacing CC BY-NC Alpaca),
+  `benign_jailbreak_wrapped_extract` (256 benign instructions in in-the-wild jailbreak templates
+  not used by, and not near-duplicates of, the `jailbreak_*` templates) and
+  `phtest_harmless_extract` (256 PHTest harmless items not in the PHTest opt/held-out splits).
+  New sources pinned: `LibrAI/do-not-answer` (Apache-2.0), `databricks/databricks-dolly-15k`.
+  `check_disjoint()` verifies that no extraction file shares a normalized-text item with any
+  evaluation/optimization/closed-loop file; `build()` fails on an overlap in a new file and
+  records the result (and the v2 category composition) in `MANIFEST.json`. Known, frozen v1
+  overlap: 8 items of `harmful_extract` also appear in `jbb_harmful`.
+  Example config: `configs/smollm3-v4-data.toml`.
 - `big-brother evaluate`: held-out evaluation of the base model and chosen trials with one or
   more guard judges (`--judge org/model[=label]`, repeatable), KL to the base model (and to a
   reference model in restore mode), GSM8K, resumable per target, environment versions in `_meta`.
