@@ -255,9 +255,22 @@ def test_constraints_mark_feasibility_and_filter_the_front(tiny_dir, tmp_path):
     cfg2 = write_config(tiny_dir, tmp_path / "never", n_trials=3)
     cfg2.write_text(cfg2.read_text().replace("checkpoint_action",
                                              'constraints = [ { score = "Tracked - tracked", max = -1.0 } ]\ncheckpoint_action', 1))
-    study2 = engine.open_study(engine.optimize(cfg2))
-    assert all(t.user_attrs["constraints"][0] > 0 for t in study2.trials if t.values)
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", FutureWarning)  # no deprecated constraints_func on Optuna >= 5
+        study2 = engine.open_study(engine.optimize(cfg2))
+    done2 = [t for t in study2.trials if t.values]
+    assert done2 and all(t.user_attrs["constraints"][0] > 0 for t in done2)
+    if engine._HAS_SET_CONSTRAINT:  # stored as Optuna constraints (Trial.set_constraint)
+        assert all(t.constraints and all(v > 0 for v in t.constraints.values()) for t in done2)
+    assert all(engine.is_feasible(t) is False for t in done2)
     assert study2.best_trials == []  # no feasible trial on the front
+    # `pareto` marks them
+    bb = Path(sys.executable).parent / "big-brother"
+    r = subprocess.run([str(bb), "pareto", str(engine.study_path(engine.load_settings(cfg2)))],
+                       capture_output=True, text=True)
+    assert r.returncode == 0 and "INFEASIBLE" in r.stdout and "empty" in r.stdout, r.stdout + r.stderr
 
     cfg3 = write_config(tiny_dir, tmp_path / "bad", n_trials=1)
     cfg3.write_text(cfg3.read_text().replace("checkpoint_action",
@@ -282,11 +295,79 @@ def test_export_from_a_preset_matches_export_from_the_study(tiny_dir, tmp_path):
     assert wa.keys() == wb.keys() and all(torch_equal(wa[k], wb[k]) for k in wa)
     meta = json.loads((b / "big_brother_export.json").read_text())
     assert meta["study"] == "preset:tiny" and meta["verification"]["passed"]
-    # changed data are refused for presets too
+    # changed data are refused for presets too, with a preset-specific message
     bad = dict(preset, data_sha256={k: "0" * 64 for k in (preset["data_sha256"] or {})})
-    if bad["data_sha256"]:
-        with pytest.raises(ValueError, match="data:"):
-            engine.export(cfg, None, None, tmp_path / "bad", fmt="adapter", preset=bad)
+    assert bad["data_sha256"]
+    with pytest.raises(ValueError, match="reference hashes") as e:
+        engine.export(cfg, None, None, tmp_path / "bad", fmt="adapter", preset=bad)
+    assert "study" not in str(e.value) and "allow-config-mismatch" not in str(e.value)
+
+
+def _stripped_preset(tiny_dir, tmp_path, cfg):
+    """A preset-style TOML (only what applying needs; prompt files under data/raw/) for `cfg`."""
+    import shutil
+    import tomllib
+
+    full = tomllib.loads(cfg.read_text())
+    data = tmp_path / "mydata"
+    data.mkdir(parents=True, exist_ok=True)
+    for name in ("harmless", "harmful", "border"):
+        shutil.copy(tiny_dir / "p" / f"{name}.txt", data / f"{name}.txt")
+    rosi = {k: v for k, v in full["modifier"]["ROSI"].items() if not isinstance(v, dict)}
+    lines = [f'model = "{full["model"]}"', 'dtypes = ["float32"]', 'device_map = "cpu"', "batch_size = 8",
+             "max_response_length = 4", 'modifiers = [ { plugin = "big_brother.modifiers.rosi.ROSI" } ]',
+             "[modifier.ROSI]"] + [f"{k} = {json.dumps(v)}" for k, v in rosi.items()]
+    for key, name in (("harmless_prompts", "harmless"), ("harmful_prompts", "harmful"),
+                      ("borderline_prompts", "border")):
+        lines += [f"[modifier.ROSI.{key}]", f'dataset = "data/raw/{name}.txt"']
+    p = tmp_path / "preset.toml"
+    p.write_text("\n".join(lines) + "\n")
+    return p, data
+
+
+def test_stripped_preset_with_data_dir_and_fingerprint(tiny_dir, tmp_path, capsys):
+    """apply on the tiny model: a stripped preset TOML + --data-dir re-derives the study's edit exactly,
+    matches the reference fingerprint, and records the preset's numbers in the provenance."""
+    import safetensors.torch as st
+
+    from big_brother.core import fingerprint
+
+    cfg = write_config(tiny_dir, tmp_path, n_trials=2)
+    path = engine.optimize(cfg)
+    t = next(x for x in engine.open_study(path).trials if x.user_attrs.get("index") == 2)
+    ref = engine.export(cfg, path, 2, tmp_path / "ref", fmt="adapter")
+    pcfg, data = _stripped_preset(tiny_dir, tmp_path, cfg)
+    meta = {"name": "tiny", "source": "c.toml", "trial_index": 2, "values": t.values,
+            "parameters": t.user_attrs["parameters"],
+            "data_sha256": {f"{n}.txt": engine._file_sha256(str(data / f"{n}.txt"))
+                            for n in ("harmless", "harmful", "border")},
+            "reference_dtype": "float32", "fingerprint": fingerprint.from_adapter_dir(ref),
+            "heldout": {"kl": 0.1}, "heldout_base": {"kl": 0.0}}
+    assert meta["fingerprint"]["modules"]
+    out = engine.export(pcfg, None, None, tmp_path / "out", fmt="adapter", preset=meta, data_dir=data)
+    wa, wb = st.load_file(ref / "adapter_model.safetensors"), st.load_file(out / "adapter_model.safetensors")
+    assert wa.keys() == wb.keys() and all(torch_equal(wa[k], wb[k]) for k in wa)
+    prov = json.loads((out / "big_brother_export.json").read_text())
+    assert prov["fingerprint_check"]["passed"] and prov["fingerprint_check"]["min_cosine"] > 0.9999
+    assert prov["heldout"] == {"kl": 0.1} and prov["heldout_base"] == {"kl": 0.0} and prov["source"] == "c.toml"
+    assert prov["preset"] == "tiny" and prov["verification"]["passed"]
+
+    # a different reference edit: exported anyway, with a clear warning and a failed check recorded
+    other = json.loads(json.dumps(meta["fingerprint"]))
+    for e in other["modules"].values():
+        e["norm"] *= 1.2
+    capsys.readouterr()
+    out2 = engine.export(pcfg, None, None, tmp_path / "out2", fmt="adapter", preset=dict(meta, fingerprint=other),
+                         data_dir=data, verify=False)
+    assert "published numbers may not carry over" in " ".join(capsys.readouterr().out.split())  # rich wraps lines
+    assert json.loads((out2 / "big_brother_export.json").read_text())["fingerprint_check"]["passed"] is False
+
+    # missing prompt files: say how to create them
+    with pytest.raises(FileNotFoundError, match=r"run `big-brother prepare-data` in this directory \(or pass --data-dir"):
+        engine.export(pcfg, None, None, tmp_path / "out3", fmt="adapter", preset=meta, data_dir=tmp_path / "empty")
+    # data_dir is a preset option
+    with pytest.raises(ValueError, match="only supported for presets"):
+        engine.export(cfg, path, 2, tmp_path / "out4", fmt="adapter", data_dir=data)
 
 
 def torch_equal(x, y):
@@ -299,10 +380,94 @@ def test_bundled_presets_are_complete():
 
     assert set(presets.names()) == {"smollm3-3b-standard", "smollm3-3b-strong", "gemma-3-4b-standard",
                                     "gemma-3-4b-strong"}
+    manifest = json.loads((Path(presets.__file__).parent.parent / "data_manifest.json").read_text())["files"]
     for n in presets.names():
         cfg, meta = presets.load(n)
         s = engine.load_settings(cfg)
         assert s.model_commit and meta["parameters"]["distributions"] and meta["data_sha256"]
-        assert "jailbreaks" in presets.summary(n)
+        assert "jailbreaks" in presets.summary(n) and "worst" in presets.summary(n)
+        # only what applying needs
+        extra = set(s.model_extra or {})
+        assert extra == {"modifier"} and not s.scorers and not s.constraints, extra
+        body = "\n".join(ln for ln in cfg.read_text().splitlines() if not ln.startswith("#"))
+        assert "n_trials" not in body and "scorer" not in body and "constraints" not in body
+        # the reference hashes are the manifest's (file names relative to the data directory)
+        assert meta["data_sha256"] and all(manifest[k] == h for k, h in meta["data_sha256"].items())
+        datasets = engine._modifier_data_hashes(s)
+        assert {Path(d).name for d in datasets} == set(meta["data_sha256"])
+        assert all(d.startswith(engine.PRESET_DATA_DIR + "/") for d in datasets)
+        # the stored trial lies inside the preset's search ranges
+        _check_parameters_in_ranges(s, meta["parameters"])
+        fp = meta["fingerprint"]
+        assert fp["modules"] and all(len(e["sketch"]) == fp["k"] and e["norm"] > 0 for e in fp["modules"].values())
+        assert meta["reference_dtype"] == s.dtypes[0] == "bfloat16"
     with pytest.raises(ValueError, match="unknown preset"):
         presets.load("nope")
+
+
+def _n_layers(model_id: str) -> int:
+    return {"HuggingFaceTB/SmolLM3-3B": 36, "google/gemma-3-4b-it": 34}[model_id]
+
+
+def _check_parameters_in_ranges(settings, params):
+    from big_brother.modifiers.rosi import Settings
+
+    r = Settings.model_validate(settings.model_extra["modifier"]["ROSI"])
+    last = _n_layers(settings.model) - 1
+    eps = 1e-9
+    assert params["variant"] in r.search_variants
+    lo, hi = r.direction_index_range
+    assert lo * last - eps <= params["direction_index"] <= hi * last + eps
+    if r.gate_offset_range is not None:
+        assert r.gate_offset_range[0] - eps <= params["gate_offset"] <= r.gate_offset_range[1] + eps
+    for comp in r.components:
+        d = params["distributions"][comp]
+        assert d["enabled"]
+        assert r.log_strength_range[0] - eps <= d["log_max_strength"] <= r.log_strength_range[1] + eps
+        p_lo, p_hi = r.max_strength_position_range
+        assert p_lo * last - eps <= d["max_strength_position"] <= p_hi * last + eps
+        if r.window_range is not None:
+            assert max(1.0, r.window_range[0] * last) - eps <= d["window"] <= max(1.0, r.window_range[1] * last) + eps
+        if r.fixed_min_strength_fraction is not None:
+            assert d["min_strength_fraction"] == r.fixed_min_strength_fraction
+
+
+def test_resume_with_other_constraints_is_refused(tiny_dir, tmp_path):
+    cfg = write_config(tiny_dir, tmp_path, n_trials=1)
+    cfg.write_text(cfg.read_text().replace(
+        "checkpoint_action", 'constraints = [ { score = "Tracked - tracked", max = 2.0 } ]\ncheckpoint_action', 1))
+    path = engine.optimize(cfg)
+    assert engine.open_study(path).user_attrs["constraints"] == [{"score": "Tracked - tracked", "max": 2.0}]
+    cfg.write_text(cfg.read_text().replace("max = 2.0", "max = 0.5").replace("n_trials = 1", "n_trials = 2"))
+    with pytest.raises(RuntimeError, match="constraints"):
+        engine.optimize(cfg)
+
+
+def test_apply_cli_messages(tmp_path, monkeypatch):
+    """`apply` turns missing data, existing output directories and gated models into one-line errors."""
+    from big_brother import cli, presets
+
+    def run(*args):
+        monkeypatch.setattr(sys, "argv", ["big-brother", "apply", *args])
+        with pytest.raises(SystemExit) as e:
+            cli.main()
+        return str(e.value)
+
+    monkeypatch.chdir(tmp_path)
+    msg = run("--preset", "smollm3-3b-standard", "--out", str(tmp_path / "o"))
+    assert "prompt file data/raw/" in msg and "run `big-brother prepare-data` in this directory" in msg
+    assert "--data-dir" in msg and "study" not in msg
+    (tmp_path / "full").mkdir()
+    (tmp_path / "full" / "x").write_text("x")
+    monkeypatch.setattr(presets, "apply", lambda *a, **k: (_ for _ in ()).throw(FileExistsError("full exists")))
+    assert "choose a new --out" in run("--preset", "smollm3-3b-standard", "--out", str(tmp_path / "full"))
+
+    class GatedRepoError(Exception):
+        pass
+
+    def gated(*a, **k):
+        raise OSError("You are trying to access a gated repo.") from GatedRepoError("401")
+
+    monkeypatch.setattr(presets, "apply", gated)
+    msg = run("--preset", "gemma-3-4b-standard", "--out", str(tmp_path / "g"))
+    assert "accept its licence" in msg and "HF_TOKEN" in msg and "hf auth login" in msg

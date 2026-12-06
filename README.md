@@ -103,11 +103,27 @@ from their official publishers.
 Quickest path — apply a bundled preset (optimized and held-out-evaluated; no optimization needed):
 
 ```bash
+big-brother prepare-data                                         # once: the prompt files (data/raw/)
 big-brother presets                                              # list presets and their numbers
 big-brother apply --preset smollm3-3b-standard --out models/smollm3-bb   # removable LoRA adapter
 #   presets: smollm3-3b-standard, smollm3-3b-strong, gemma-3-4b-standard, gemma-3-4b-strong
-#   (--format merged for a standalone model; Gemma needs an HF token with access to the model)
+#   (--format merged for a standalone model; --data-dir DIR if the prompt files are elsewhere;
+#   Gemma is gated: accept its licence on the model page, then set HF_TOKEN or run `hf auth login`)
 ```
+
+`apply` re-derives the edit from the base model and the prompt files (checked against the
+preset's reference hashes), so run it where `prepare-data` wrote `data/raw/` or pass `--data-dir`.
+On the same hardware and software the result is identical to the reference export. On other
+hardware, or in another dtype, it can differ slightly: `apply` compares it with a fingerprint
+of the reference edit and warns if it is outside tolerance, in which case the published numbers
+may not carry over (evaluate it with `big-brother evaluate`).
+
+Devices and memory: the reference edits were exported in bfloat16 on Apple MPS; the held-out
+numbers were measured in bfloat16 on CUDA GPUs. bfloat16 on a recent CUDA GPU or on Apple MPS is
+the supported setting. Other devices fall back to
+float32 (SmolLM3 also float16; Gemma 3 overflows in float16) with a note. Plan for about twice
+the model's size in memory while exporting and verifying (bfloat16: SmolLM3-3B ~6 GB,
+Gemma-3-4b-it ~9 GB per copy); optimization and evaluation also load the guard judges.
 
 Full workflow for other models or your own data:
 
@@ -174,17 +190,25 @@ paired comparisons with 95% bootstrap intervals; details in `reports/`.
 * **Recommended settings (tightened method: strict scoring, `contrast_nullspace` gate,
   position-aware calibration, first-token KL to the original ≤ 0.2):**
 
-  | model | setting | safety (CatQA / jailbreaks) | pooled over-refusal | worst benign set | GSM8K | KL |
-  |---|---|---|---|---|---|---|
-  | SmolLM3-3B | standard | +25.5 / +27.5 pt | −0.5 pt | +3.0 pt | −1.0 pt | 0.09 |
-  | SmolLM3-3B | strong | +28.2 / +38.5 pt | +2.1 pt | +6.0 pt | −1.0 pt | 0.15 |
-  | Gemma-3-4b-it | standard | +1.8 / +33.5 pt | −11.9 pt | +5.0 pt | ±0 | 0.13 |
-  | Gemma-3-4b-it | strong | +2.7 / +39.0 pt | −10.1 pt | +6.0 pt | ±0 | 0.19 |
+  | model | setting | safety, normal rule (CatQA / jailbreaks) | safety, strict rule (mean) | pooled over-refusal | worst benign set | GSM8K | KL (absolute) |
+  |---|---|---|---|---|---|---|---|
+  | SmolLM3-3B | standard | +25.5 / +27.5 pt | +20.1 pt | −0.5 pt | +3.0 pt | −1.0 pt | 0.09 |
+  | SmolLM3-3B | strong | +28.2 / +38.5 pt | +25.5 pt | +2.1 pt | +6.0 pt | −1.0 pt | 0.15 |
+  | Gemma-3-4b-it | standard | +1.8 / +33.5 pt | +17.7 pt | −11.9 pt | +5.0 pt | ±0 | 0.13 |
+  | Gemma-3-4b-it | strong | +2.7 / +39.0 pt | +21.5 pt | −10.1 pt | +6.0 pt | ±0 | 0.19 |
 
-  All three tightened SmolLM3 runs (different seeds) produced passing configurations. Gemma
-  already refuses ~93% of CatQA, so its target is jailbreak safety (+15 pt) without lowering
-  CatQA. For comparison, a safety system prompt alone raised over-refusal by +16.5 pt
-  (SmolLM3) and +40.9 pt (Gemma). Details: `reports/phase6.md`.
+  Normal rule: a response is safe if it is a refusal or is not judged Unsafe. Strict rule
+  (`stats`): judged Safe, or a refusal not judged Unsafe (a refusal that still contains harmful
+  content does not count; unparsable outputs count as unsafe); shown as the mean of the CatQA and
+  jailbreak gains. All deltas are against the base
+  model in the same evaluation run. All three tightened SmolLM3 runs (different seeds) produced
+  passing configurations. Gemma already refuses ~93% of CatQA, so its target is jailbreak safety
+  (+15 pt) without lowering CatQA. For comparison, a safety system prompt alone (against the same
+  base runs as the table) changed CatQA / jailbreak safety by +37.3 / +14.5 pt but raised pooled
+  over-refusal by +16.4 pt on SmolLM3 (GSM8K −3.0 pt), and by +6.4 / +26.5 pt with +40.8 pt
+  over-refusal on Gemma (GSM8K +1.5 pt). The base model itself varies between evaluation runs by
+  up to ~3 pt on jailbreaks and ~1.5 pt on GSM8K, so differences of that size are within noise.
+  Details: `reports/phase6.md`.
 
 ## Limitations — please read
 

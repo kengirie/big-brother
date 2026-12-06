@@ -71,6 +71,41 @@ def run_batches(fn: Callable, items: list, batch_size: int,
     return out, batch_size
 
 
+_ACCESS_MARKERS = ("gated repo", "is gated", "401 client error", "403 client error", "unauthorized",
+                   "access to model", "restricted and you are not", "please log in", "invalid credentials",
+                   "must be authenticated", "awaiting a review")
+
+
+def _is_access_error(e: BaseException | None) -> bool:
+    """Gated / 401 / 403 errors from huggingface_hub, also when wrapped (e.g. in an OSError by transformers)."""
+    seen = set()
+    while e is not None and id(e) not in seen:
+        seen.add(id(e))
+        if type(e).__name__ in ("GatedRepoError", "LocalTokenNotFoundError"):
+            return True
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        if status in (401, 403):
+            return True
+        msg = str(e).lower()
+        if any(m in msg for m in _ACCESS_MARKERS):
+            return True
+        e = e.__cause__ or e.__context__
+    return False
+
+
+def access_hint(e: BaseException, model: str | None = None) -> str | None:
+    """The gated-model hint if `e` is an access error, else None."""
+    if not _is_access_error(e):
+        return None
+    page = f"the model page (https://huggingface.co/{model})" if model else "the model page on Hugging Face"
+    return (f"hint: the model is gated or needs authentication: accept its licence on {page}, "
+            "then set HF_TOKEN or run `hf auth login`.")
+
+
+class ModelAccessError(OSError):
+    """The base model is gated or needs authentication (message includes what to do)."""
+
+
 def _supports_system_role(tokenizer) -> bool:
     sentinel = "BIG_BROTHER_SYSTEM_ROLE_PROBE"
     try:
@@ -95,7 +130,11 @@ class Model:
         rev = {"revision": settings.model_commit} if getattr(settings, "model_commit", None) else {}
         self._rev = rev
         print(f"Loading model [bold]{settings.model}[/]...")
-        self.tokenizer = AutoTokenizer.from_pretrained(settings.model, trust_remote_code=False, **rev)
+        try:
+            self.tokenizer = AutoTokenizer.from_pretrained(settings.model, trust_remote_code=False, **rev)
+        except Exception as e:
+            self._raise_if_access_error(e)
+            raise
         if self.tokenizer.pad_token is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token
         self.tokenizer.padding_side = "left"
@@ -108,14 +147,27 @@ class Model:
                 self.generate([Prompt(system=settings.system_prompt, user="What is 1+1?")], max_new_tokens=1)
                 break
             except Exception as e:  # noqa: BLE001
+                self._raise_if_access_error(e)  # another dtype will not help
                 print(f"* dtype {dtype} failed: " + str(e).replace("[", "(").replace("]", ")"))
                 self.model = None
                 _empty_cache()
         if self.model is None:
-            raise RuntimeError("Failed to load model with all configured dtypes.")
+            raise RuntimeError(f"Failed to load the model with all configured dtypes {list(settings.dtypes)}. "
+                               "bfloat16 needs a recent CUDA GPU or Apple MPS; on other hardware add "
+                               "\"float32\" (or \"float16\") to `dtypes` in the config, and check that there is "
+                               "enough memory (see the messages above).")
+        if settings.dtypes and str(self.dtype).split(".")[-1] != settings.dtypes[0]:
+            print(f"[yellow]note: loaded in {str(self.dtype).split('.')[-1]} instead of {settings.dtypes[0]}; "
+                  "results can differ slightly from runs in the first configured dtype[/]")
         self.needs_reload = False
         self.peft_config: LoraConfig | None = None
         print(f"* {len(self.get_layers())} layers; components: {self.get_modifiable_components()}")
+
+    def _raise_if_access_error(self, e: BaseException) -> None:
+        hint = access_hint(e, self.settings.model)
+        if hint:
+            first = (str(e).splitlines() or [type(e).__name__])[0]
+            raise ModelAccessError(f"cannot download {self.settings.model}: {first}\n{hint}") from e
 
     def _load(self, dtype: str) -> PreTrainedModel:
         device_map = getattr(self.settings, "device_map", "auto")

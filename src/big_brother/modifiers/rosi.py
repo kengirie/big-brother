@@ -320,12 +320,15 @@ class Settings(BaseModel):
 
     window_range: tuple[float, float] | None = Field(
         default=None,
-        description="Search range of the strength window (half-width), as fractions of the layer count. "
-                    "Default: 1 layer up to all layers.",
+        description="Search range of the strength window (half-width), as fractions of the layer count "
+                    "(0 <= lo <= hi <= 1). Default: 1 layer up to all layers. Note the edge of the window is a "
+                    "cliff: a layer within the window gets at least min_strength_fraction of the peak strength, "
+                    "a layer just outside gets nothing, so a small change of the window (or of the peak "
+                    "position) switches whole layers on or off.",
     )
     max_strength_position_range: tuple[float, float] = Field(
         default=(0.0, 1.0),
-        description="Search range of the peak position, as fractions of the layer count.",
+        description="Search range of the peak position, as fractions of the layer count (0 <= lo <= hi <= 1).",
     )
 
     renormalize_offset: bool = Field(
@@ -434,6 +437,11 @@ class ROSI(Modifier[Parameters]):
     def init(self, ctx: Context) -> None:
         model = ctx.get_model()
         s = self.settings
+        for key in ("window_range", "max_strength_position_range"):
+            r = getattr(s, key)
+            if r is not None and not (0.0 <= r[0] <= r[1] <= 1.0):
+                raise ValueError(f"{key} must be (lo, hi) with 0 <= lo <= hi <= 1 (fractions of the layer "
+                                 f"count), got {tuple(r)}")
 
         print()
         print(

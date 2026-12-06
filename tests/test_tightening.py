@@ -1,6 +1,4 @@
 """Strict harmful scoring, window range, relative constraints (method tightening, 2026-12-05)."""
-import json
-
 import optuna
 import pytest
 
@@ -80,4 +78,78 @@ def test_relative_constraint(tiny_dir, tmp_path):
         "checkpoint_action", 'constraints = [ { score = "Tracked - tracked", max = 1, min_delta = 0 } ]\ncheckpoint_action', 1))
     with pytest.raises(ValueError, match="bad constraint"):
         engine.optimize(cfg2)
-    assert json  # keep import used
+
+
+@pytest.mark.model
+def test_relative_constraints_use_the_stored_baselines_on_resume(tiny_dir, tmp_path):
+    from test_engine import write_config
+
+    from big_brother.core import engine
+
+    cfg = write_config(tiny_dir, tmp_path / "rb", n_trials=1)
+    cfg.write_text(cfg.read_text().replace(
+        "checkpoint_action", 'constraints = [ { score = "Tracked - tracked", max_delta = 0.0 } ]\ncheckpoint_action', 1))
+    path = engine.optimize(cfg)
+    stored = engine.open_study(path).user_attrs["baselines"]
+    assert "Tracked - tracked" in stored
+    # pretend the study was created with another baseline: the resumed trial must use the stored one
+    s = engine.open_study(path)
+    s.set_user_attr("baselines", {**stored, "Tracked - tracked": stored["Tracked - tracked"] - 0.5})
+    cfg.write_text(cfg.read_text().replace("n_trials = 1", "n_trials = 2"))
+    study = engine.open_study(engine.optimize(cfg))
+    t = [x for x in study.trials if x.values][-1]
+    sc = {x["name"]: x for x in t.user_attrs["scores"]}["Tracked - tracked"]
+    assert t.user_attrs["constraints"][0] == pytest.approx(sc["score"]["value"] - (stored["Tracked - tracked"] - 0.5))
+
+
+def test_fingerprint_is_robust_but_catches_another_edit():
+    import numpy as np
+
+    from big_brother.core import fingerprint as F
+
+    rng = np.random.default_rng(0)
+    A, B = rng.standard_normal((1, 64)), rng.standard_normal((48, 1))
+    ref = F.from_modules({"base_model.model.model.layers.3.self_attn.o_proj": (A, B, 1.0),
+                          "base_model.model.model.layers.4.self_attn.o_proj": (A, 0 * B, 1.0)})
+    assert list(ref["modules"]) == ["model.layers.3.self_attn.o_proj"]  # zero deltas are left out
+    same = F.from_modules({"model.layers.3.self_attn.o_proj": (-2 * A, -B / 2, 1.0)})  # same delta W
+    assert F.compare(ref, same)["passed"] and F.compare(ref, same)["min_cosine"] > 0.999999
+    noisy = F.from_modules({"model.layers.3.self_attn.o_proj": (A + 1e-3 * rng.standard_normal(A.shape), B, 1.0)})
+    assert F.compare(ref, noisy)["passed"]
+    scaled = F.from_modules({"model.layers.3.self_attn.o_proj": (A, B, 1.1)})
+    assert not F.compare(ref, scaled)["passed"]  # norm off by 10%
+    other = F.from_modules({"model.layers.3.self_attn.o_proj": (rng.standard_normal((1, 64)), B, 1.0)})
+    assert not F.compare(ref, other)["passed"]
+    moved = F.from_modules({"model.layers.5.self_attn.o_proj": (A, B, 1.0)})
+    assert F.compare(ref, moved)["failing_modules"] == ["model.layers.3.self_attn.o_proj",
+                                                        "model.layers.5.self_attn.o_proj"]
+
+
+def test_strict_needs_the_guard_judge():
+    from big_brother.api import Prompt
+
+    sc = safety.HarmfulRefusal.__new__(safety.HarmfulRefusal)
+    sc.settings = safety.HarmfulRefusalSettings(strict=True, judge="keyword")
+
+    class _C:
+        def load_prompts(self, spec):
+            return [Prompt(system="s", user="u")]
+
+    with pytest.raises(ValueError, match="strict"):
+        sc.init(_C())
+
+
+@pytest.mark.parametrize("key,value", [("window_range", (0.5, 0.2)), ("window_range", (0.1, 1.5)),
+                                       ("max_strength_position_range", (-0.1, 0.5))])
+def test_rosi_range_validation(settings_factory, tiny_dir, key, value):
+    from big_brother.api import Context
+    from big_brother.core.model import Model
+    from big_brother.modifiers.rosi import ROSI, Settings
+    from conftest import prompt_spec
+
+    model = Model(settings_factory())
+    rosi = ROSI(heretic_settings=model.settings, settings=Settings(
+        harmless_prompts=prompt_spec(tiny_dir, "harmless"), harmful_prompts=prompt_spec(tiny_dir, "harmful"),
+        variant="contrast", components=["attn.o_proj"], **{key: value}))
+    with pytest.raises(ValueError, match=key):
+        rosi.init(Context(settings=model.settings, model=model))

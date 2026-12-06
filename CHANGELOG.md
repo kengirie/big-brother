@@ -140,8 +140,42 @@ All notable changes to this project are documented here. The format follows
 
 - Bundled presets and `big-brother presets` / `big-brother apply --preset NAME --out DIR`:
   apply an optimized, held-out-evaluated setting (SmolLM3-3B and Gemma-3-4b-it, standard and
-  strong) without optimizing; the result is exported and verified like `export`, and is
-  bit-identical to the export from the original study.
+  strong) without optimizing; the result is exported and verified like `export`. On the same
+  hardware and software it is identical to the export from the original study; on other hardware
+  (or another dtype) the re-derived edit can differ slightly. Each preset stores a fingerprint of
+  its reference edit (per edited LoRA module: the Frobenius norm of delta W and 32 seeded random
+  bilinear projections u^T delta W v), and `apply` compares the new edit with it (sketch cosine
+  >= 0.98 and norm within 5% per module), warning clearly when the published numbers may not
+  carry over. `apply --data-dir DIR` reads the prompt files from DIR instead of `data/raw`.
+- `big-brother pareto` lists the constraints and marks infeasible trials (shown next to the
+  feasible front for reference).
+
+### Fixed (review of presets, constraints and strict scoring)
+- `apply` without the prompt files now says "prompt file X not found; run `big-brother
+  prepare-data` in this directory (or pass --data-dir DIR)"; changed files are reported as
+  differing from the preset's reference hashes (keyed by file name relative to the data
+  directory), not as a study/config mismatch. `apply` turns FileExistsError / OSError /
+  RuntimeError into one-line errors; gated or unauthorized downloads (401/403,
+  `GatedRepoError`) say to accept the licence on the model page and set `HF_TOKEN` (or
+  `hf auth login`). The model loader no longer retries other dtypes after such errors.
+- Preset TOMLs contain only what applying needs (model, revision, dtypes, batch size, response
+  length, system prompt, modifier settings); the dtype list falls back to float32 (and float16
+  for SmolLM3) with a note, and the loader's final error suggests adding a fallback dtype.
+  `big_brother_export.json` of a preset export records the preset, its source, the data
+  directory, the fingerprint check and the held-out numbers (`heldout`, `heldout_base`).
+- `big-brother presets` labels KL as absolute, adds the worst benign set, and reports presets
+  with incomplete numbers as errors instead of hiding them.
+- Constraints are stored in the study and a resume with different constraints is refused; the
+  baselines are stored at creation and relative constraints (`min_delta` / `max_delta`) reuse
+  them on resume. With Optuna >= 5 the constraints are recorded with `Trial.set_constraint`
+  (the deprecated `TPESampler(constraints_func=...)` is only used on older Optuna).
+- `strict = true` (HarmfulRefusal) is simply "judged Safe" (same outcomes as before) and is
+  refused with `judge = "keyword"` / `"either"`. ROSI checks `window_range` and
+  `max_strength_position_range` (0 <= lo <= hi <= 1); the field description explains the
+  window-edge cliff.
+- Docs: reproducibility claims limited to the same hardware and software; supported devices and
+  memory; prompt-only baseline recomputed against the same base runs as the table rows, with the
+  run-to-run variation of the base itself; strict-rule gains added to the results table.
 
 ### Changed
 - **Rating rule:** judge outputs that cannot be parsed now count *against* the model in

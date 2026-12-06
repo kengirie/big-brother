@@ -182,8 +182,40 @@ def _constraint_specs(settings: EngineSettings, scorer_names: list[str]) -> list
 
 
 def _constraints_func(trial) -> list[float]:
-    # values <= 0 are feasible (Optuna convention); failed/unscored trials count as infeasible
+    # Optuna < 5 only (no Trial.set_constraint): values <= 0 are feasible; unscored trials are infeasible
     return trial.user_attrs.get("constraints", [1.0])
+
+
+# Optuna >= 5 stores constraints per trial (Trial.set_constraint); TPESampler(constraints_func=...) is deprecated.
+_HAS_SET_CONSTRAINT = hasattr(optuna.Trial, "set_constraint")
+
+
+def _set_constraints(trial, violations: list[float]) -> None:
+    """Record constraint violations (<= 0 feasible). Keys "0", "1", ... match the ones Optuna used for
+    studies made with constraints_func, so older studies resume consistently."""
+    trial.set_user_attr("constraints", violations)
+    if _HAS_SET_CONSTRAINT:
+        for i, v in enumerate(violations):
+            trial.set_constraint(str(i), v)
+
+
+def is_feasible(trial) -> bool | None:
+    """True/False for trials of a constrained study, None if the trial has no constraint values."""
+    values = list(getattr(trial, "constraints", {}).values()) or trial.user_attrs.get("constraints")
+    if not values:
+        return None
+    return all(v <= 0 for v in values)
+
+
+def pareto_front(trials: list, directions) -> list:
+    """Non-dominated completed trials, ignoring constraints."""
+    sign = [1.0 if str(getattr(d, "name", d)).lower() == "minimize" else -1.0 for d in directions]
+    pts = [[s * v for s, v in zip(sign, t.values)] for t in trials]
+
+    def dominates(a, b):
+        return all(x <= y for x, y in zip(a, b)) and any(x < y for x, y in zip(a, b))
+
+    return [t for t, p in zip(trials, pts) if not any(dominates(q, p) for q in pts)]
 
 
 def study_path(settings: EngineSettings) -> Path:
@@ -238,6 +270,10 @@ def optimize(config: str | Path, **overrides) -> Path:
             if stored != directions or existing.user_attrs.get("scorers", names_cfg) != names_cfg:
                 raise RuntimeError("the config's scorers/directions differ from the stored study; "
                                    "use a new --study-checkpoint-dir")
+            if existing.user_attrs.get("constraints", settings.constraints) != settings.constraints:
+                raise RuntimeError(f"the config's constraints ({settings.constraints}) differ from the stored "
+                                   f"study's ({existing.user_attrs['constraints']}); feasibility of earlier trials "
+                                   "would be inconsistent. Use a new --study-checkpoint-dir")
             if _completed(existing) >= settings.n_trials:
                 print(f"Study already has {_completed(existing)} completed trials (n_trials={settings.n_trials}); nothing to do.")
                 return path
@@ -267,15 +303,26 @@ def optimize(config: str | Path, **overrides) -> Path:
     n_seen = len(existing.trials) if existing is not None else 0
     seed = None if settings.seed is None else settings.seed + n_seen
     constraint_specs = _constraint_specs(settings, [name for name, _, _ in scorers])
-    sampler_kw = {"constraints_func": _constraints_func} if constraint_specs else {}
+    sampler_kw = {"constraints_func": _constraints_func} if constraint_specs and not _HAS_SET_CONSTRAINT else {}
     study = open_study(path, directions=directions, create=True, sampler=TPESampler(
         n_startup_trials=settings.n_startup_trials, n_ei_candidates=128, multivariate=True, seed=seed,
         **sampler_kw))
+    base_by_name = {name: b.value for (name, _, _), b in zip(scorers, baselines)}
     if existing is None:
         study.set_user_attr("settings", settings.model_dump_json())
         study.set_user_attr("scorers", names_cfg)
+        study.set_user_attr("constraints", settings.constraints)
+        study.set_user_attr("baselines", base_by_name)
         study.set_user_attr("engine", "big-brother-standalone")
         study.set_user_attr("data_sha256", _modifier_data_hashes(settings))
+    else:
+        # relative constraints keep using the baselines from the study's creation (consistent feasibility)
+        stored_base = existing.user_attrs.get("baselines") or {}
+        for name, v in stored_base.items():
+            if name in base_by_name and abs(base_by_name[name] - v) > 1e-9:
+                print(f"note: baseline {name} is {base_by_name[name]:.4g} now, {v:.4g} when the study was created; "
+                      "relative constraints use the stored value")
+        base_by_name.update({k: v for k, v in stored_base.items() if k in base_by_name})
     study.set_user_attr("finished", False)
     start = len(study.trials)
     t0 = time.perf_counter()
@@ -304,7 +351,6 @@ def optimize(config: str | Path, **overrides) -> Path:
         print(f"Elapsed {el/60:.1f} min; est. remaining {el/done*max(0, settings.n_trials-_completed(study)-1)/60:.1f} min")
         if constraint_specs:
             by_name = {name: sc_.value for (name, _, _), sc_ in zip(scorers, scores)}
-            base_by_name = {name: b.value for (name, _, _), b in zip(scorers, baselines)}
 
             def violation(c):
                 v, b = by_name[c["score"]], base_by_name[c["score"]]
@@ -316,7 +362,7 @@ def optimize(config: str | Path, **overrides) -> Path:
                     return (v - b) - c["max_delta"]
                 return c["min_delta"] - (v - b)
 
-            trial.set_user_attr("constraints", [violation(c) for c in constraint_specs])
+            _set_constraints(trial, [float(violation(c)) for c in constraint_specs])
         return tuple(scores[i].value for i in objectives)
 
     state["consecutive_failures"] = state["failures"] = 0
@@ -427,6 +473,74 @@ def _modifier_data_hashes(settings) -> dict[str, str | None]:
     return out
 
 
+PRESET_DATA_DIR = "data/raw"  # the directory bundled presets refer to (where `prepare-data` writes)
+
+
+def _rebase_prompt_files(settings, old_root: str, new_root: Path) -> None:
+    """Point the modifier's prompt files under `old_root` to `new_root` (in place)."""
+    prefix = old_root.rstrip("/") + "/"
+
+    def walk(v):
+        if isinstance(v, dict):
+            if isinstance(v.get("dataset"), str) and v["dataset"].startswith(prefix):
+                v["dataset"] = str(new_root / v["dataset"][len(prefix):])
+            for x in v.values():
+                walk(x)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x)
+
+    walk((settings.model_extra or {}).get("modifier") or {})
+
+
+def _check_preset_data(settings, reference: dict[str, str], data_root: Path) -> None:
+    """Compare the modifier's prompt files with a preset's reference hashes (keyed by the file name
+    relative to the data directory)."""
+    differ = []
+    for path, h in _modifier_data_hashes(settings).items():
+        try:
+            key = Path(path).relative_to(data_root).as_posix()
+        except ValueError:
+            key = path
+        ref = reference.get(key, reference.get(path))
+        if ref is None:
+            continue
+        if h is None:
+            raise FileNotFoundError(f"prompt file {path} not found; run `big-brother prepare-data` in this "
+                                    "directory (or pass --data-dir DIR)")
+        if h != ref:
+            differ.append(path)
+    if differ:
+        raise ValueError(f"the prompt files {', '.join(differ)} differ from the preset's reference hashes, so "
+                         "the edit would differ from the published one; re-create them with `big-brother "
+                         "prepare-data` (pinned sources) or pass --data-dir with unmodified files")
+
+
+def _check_preset_fingerprint(peft_model, preset: dict, used_dtype: str) -> dict | None:
+    """Compare the re-derived edit with the preset's reference fingerprint; warn if it is outside tolerance."""
+    from . import fingerprint
+
+    ref_dtype = preset.get("reference_dtype")
+    if ref_dtype and used_dtype != ref_dtype:
+        print(f"[yellow]note: the model runs in {used_dtype}; the preset was made in {ref_dtype}, so the edit "
+              "can differ slightly (checked below against the reference fingerprint)[/]")
+    if not preset.get("fingerprint"):
+        return None
+    check = fingerprint.compare(preset["fingerprint"], fingerprint.from_peft_model(peft_model))
+    if check["passed"]:
+        print(f"edit matches the preset's reference ({check['modules']} modules, min cosine "
+              f"{check['min_cosine']:.4f}, max norm deviation {check['max_norm_deviation']:.2%})")
+    else:
+        tol = check["tolerance"]
+        print(f"[bold yellow]warning: the re-derived edit differs from the preset's reference edit (min cosine "
+              f"{check['min_cosine']:.3f}, tolerance >= {tol['min_cosine']}; max norm deviation "
+              f"{check['max_norm_deviation']:.1%}, tolerance <= {tol['max_norm_deviation']:.0%}; modules "
+              f"{check['failing_modules']}). Different hardware, software or dtype changed the edit, so the "
+              "published numbers may not carry over to this export; evaluate it before use "
+              "(`big-brother evaluate`).[/]")
+    return check
+
+
 def _lora_snapshot(peft_model, limit: int = 3) -> list[dict]:
     """Up to `limit` edited LoRA modules: name, A, B (float32, CPU) and the base weight (CPU)."""
     import torch
@@ -488,7 +602,7 @@ def _relpath(p) -> str:
 def export(config: str | Path, study_file: str | Path | None, trial_index: int | None, out_dir: str | Path, *,
            fmt: str = "merged", verify: bool = True, tolerance: float = 1e-3,
            allow_config_mismatch: bool = False, max_shard_size: str = "2GB",
-           preset: dict | None = None) -> Path:
+           preset: dict | None = None, data_dir: str | Path | None = None) -> Path:
     """Apply one trial's parameters and save it, then reload the saved files and verify them.
 
     fmt="merged":  a standalone model (edit merged into the weights, safetensors) + tokenizer.
@@ -499,7 +613,10 @@ def export(config: str | Path, study_file: str | Path | None, trial_index: int |
     <= `tolerance` and <= 5% of KL(base || edited) on neutral prompts and the modifier's harmful
     extraction prompts (kept in memory). If the edit is too small to measure, (2) is "inconclusive".
     The edit is re-derived from the config and data at export time; `big_brother_export.json`
-    records provenance and is written before verification (status "unverified" until it finishes)."""
+    records provenance and is written before verification (status "unverified" until it finishes).
+    preset: a bundled preset's metadata (instead of a study and trial). Its prompt files are checked against
+    the preset's reference hashes and the re-derived edit against the preset's fingerprint; `data_dir`
+    replaces the config's `data/raw/` directory for the prompt files."""
     import gc
 
     from ..evaluate import _environment, study_config_differences
@@ -522,8 +639,13 @@ def export(config: str | Path, study_file: str | Path | None, trial_index: int |
             "parameters": preset["parameters"], "scores": preset.get("scores")})
         study_file, trial_index = f"preset:{preset['name']}", preset.get("trial_index", 0)
         mismatch = []
-        stored_hashes = preset.get("data_sha256") or {}
+        if data_dir is not None:
+            _rebase_prompt_files(settings, PRESET_DATA_DIR, Path(data_dir))
+        _check_preset_data(settings, preset.get("data_sha256") or {}, Path(data_dir or PRESET_DATA_DIR))
+        stored_hashes = {}
     else:
+        if data_dir is not None:
+            raise ValueError("data_dir is only supported for presets")
         study = open_study(Path(study_file))
         trial = next((t for t in study.trials if t.user_attrs.get("index") == int(trial_index)), None)
         if trial is None:
@@ -533,6 +655,10 @@ def export(config: str | Path, study_file: str | Path | None, trial_index: int |
         mismatch = study_config_differences(study, settings, mcls, ref.instance_name)
         stored_hashes = study.user_attrs.get("data_sha256") or {}
     data_hashes = _modifier_data_hashes(settings)
+    missing = [k for k, h in data_hashes.items() if h is None and stored_hashes.get(k)]
+    if missing:
+        raise FileNotFoundError(f"prompt file {missing[0]} not found; run `big-brother prepare-data` in this "
+                                "directory, or fix the dataset paths in the config")
     mismatch += [f"data:{k}" for k, h in data_hashes.items() if k in stored_hashes and stored_hashes[k] != h]
     if mismatch and not allow_config_mismatch:
         raise ValueError(f"the config or data differ from the study's ({', '.join(mismatch)}); the exported edit "
@@ -554,6 +680,9 @@ def export(config: str | Path, study_file: str | Path | None, trial_index: int |
     edited_lp = _first_token_logprobs(model, vprompts) if verify else None
     snap = _lora_snapshot(model.model) if verify else []
     used_dtype = str(model.dtype).split(".")[-1]
+    fingerprint_check = None
+    if preset is not None:
+        fingerprint_check = _check_preset_fingerprint(model.model, preset, used_dtype)
     device_map = {str(k): str(v) for k, v in (getattr(model.model, "hf_device_map", None) or {}).items()}
 
     out.mkdir(parents=True, exist_ok=True)
@@ -584,6 +713,11 @@ def export(config: str | Path, study_file: str | Path | None, trial_index: int |
         "data_sha256": {_relpath(k) if Path(k).exists() else k: h for k, h in data_hashes.items()},
         "environment": _environment(), "verification": None,
     }
+    if preset is not None:
+        provenance.update({"preset": preset["name"], "source": preset.get("source"),
+                           "data_dir": _relpath(data_dir or PRESET_DATA_DIR),
+                           "fingerprint_check": fingerprint_check,
+                           "heldout": preset.get("heldout"), "heldout_base": preset.get("heldout_base")})
     prov_path = out / "big_brother_export.json"
     prov_path.write_text(json.dumps(provenance, indent=1))
     if not verify:

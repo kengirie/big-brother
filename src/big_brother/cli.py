@@ -5,7 +5,7 @@ big-brother command line.
 
   big-brother presets
         List the bundled presets (optimized and held-out-evaluated settings) with their numbers.
-  big-brother apply --preset NAME --out DIR [--format adapter|merged]
+  big-brother apply --preset NAME --out DIR [--format adapter|merged] [--data-dir data/raw]
         Apply a bundled preset to its base model without optimizing (needs `prepare-data`).
   big-brother prepare-data [--out data/raw]
         Download the prompt datasets (official releases, pinned revisions) and build the splits.
@@ -80,6 +80,8 @@ def main() -> None:
     ap_.add_argument("--preset", required=True); ap_.add_argument("--out", required=True)
     ap_.add_argument("--format", choices=["adapter", "merged"], default="adapter")
     ap_.add_argument("--no-verify", action="store_true")
+    ap_.add_argument("--data-dir", help="directory with the prompt files from `big-brother prepare-data` "
+                     "(default: data/raw in the current directory)")
     d = sub.add_parser("prepare-data", help="download and split the prompt datasets (pinned, hash-checked)")
     d.add_argument("--out", default="data/raw")
     d.add_argument("--no-verify", action="store_true", help="do not compare with the reference hashes")
@@ -141,17 +143,29 @@ def main() -> None:
     if a.cmd == "presets":
         from . import presets
 
-        print("held-out deltas vs the base model (judge Qwen3Guard-Gen-4B):")
+        print(presets.HEADER)
+        failed = False
         for n in presets.names():
-            print(" ", presets.summary(n))
+            try:
+                print(" ", presets.summary(n))
+            except ValueError as e:
+                print(f"  {n}: error: {e}", file=sys.stderr)
+                failed = True
+        if failed:
+            sys.exit(1)
         return
     if a.cmd == "apply":
         from . import presets
 
         try:
-            presets.apply(a.preset, a.out, fmt=a.format, verify=not a.no_verify)
-        except ValueError as e:
-            sys.exit(f"error: {e}")
+            presets.apply(a.preset, a.out, fmt=a.format, verify=not a.no_verify, data_dir=a.data_dir)
+        except FileExistsError as e:
+            sys.exit(f"error: {e}; choose a new --out directory")
+        except (ValueError, OSError, RuntimeError) as e:
+            from .core.model import access_hint
+
+            hint = access_hint(e)
+            sys.exit(f"error: {e}" + (f"\n{hint}" if hint and hint not in str(e) else ""))
         return
     if a.cmd == "prepare-data":
         from .data_prep import VerificationError, build
@@ -167,16 +181,31 @@ def main() -> None:
     elif a.cmd == "pareto":
         from pathlib import Path
 
-        from .core.engine import open_study
+        from .core.engine import is_feasible, open_study, pareto_front
 
         s = open_study(Path(a.study))
         done = [t for t in s.trials if t.values]
         if not done:
             sys.exit("no completed trials")
         print("baseline:", {x["name"]: round(x["baseline"]["value"], 4) for x in done[0].user_attrs["scores"]})
-        for t in sorted(s.best_trials, key=lambda t: t.values[0]):
+        if s.user_attrs.get("constraints"):
+            print("constraints:", s.user_attrs["constraints"])
+        # the feasible front (study.best_trials), plus infeasible trials that would be on an unconstrained
+        # front, marked as such
+        best = s.best_trials
+        front = best + [t for t in pareto_front(done, s.directions) if is_feasible(t) is False]
+        n_infeasible = 0
+        for t in sorted(front, key=lambda t: t.values[0]):
             vals = {x["name"]: round(x["score"]["value"], 4) for x in t.user_attrs["scores"]}
-            print(f"trial {t.user_attrs['index']:3d}: {vals}  variant={t.user_attrs['parameters'].get('variant')}")
+            mark = ""
+            if is_feasible(t) is False:
+                n_infeasible += 1
+                viol = [round(v, 4) for v in t.user_attrs.get("constraints") or []]
+                mark = f"  INFEASIBLE (constraint violations {viol})"
+            print(f"trial {t.user_attrs['index']:3d}: {vals}  variant={t.user_attrs['parameters'].get('variant')}{mark}")
+        if n_infeasible:
+            print(f"{n_infeasible} infeasible trial(s) shown for reference; the feasible Pareto front "
+                  f"(study.best_trials) is: {sorted(t.user_attrs['index'] for t in best) or 'empty'}")
     elif a.cmd == "export":
         from .core.engine import export
 
