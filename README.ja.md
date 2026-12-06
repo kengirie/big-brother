@@ -112,6 +112,13 @@ bfloat16 で測りました。動作を確かめているのは、新しめの C
 書き出しと確認のあいだは、モデルの大きさのおよそ2倍のメモリを見込んでください（bfloat16 で1つあたり
 SmolLM3-3B は約 6 GB、Gemma-3-4b-it は約 9 GB）。最適化と評価では、判定モデルも読み込みます。
 
+おすすめ設定を当て済みの差分ファイル（アダプタ）は、Hugging Face でも公開しています：
+[SmolLM3-3B 標準](https://huggingface.co/kengirie/SmolLM3-3B-big-brother-standard)、
+[SmolLM3-3B 強め](https://huggingface.co/kengirie/SmolLM3-3B-big-brother-strong)、
+[Gemma-3-4b-it 標準](https://huggingface.co/kengirie/gemma-3-4b-it-big-brother-standard)、
+[Gemma-3-4b-it 強め](https://huggingface.co/kengirie/gemma-3-4b-it-big-brother-strong)
+（Gemma のものは Gemma の利用規約に従います）。
+
 ほかのモデルや自分のデータで使うときの全手順：
 
 ```bash

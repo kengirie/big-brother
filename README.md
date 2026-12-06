@@ -125,6 +125,13 @@ float32 (SmolLM3 also float16; Gemma 3 overflows in float16) with a note. Plan f
 the model's size in memory while exporting and verifying (bfloat16: SmolLM3-3B ~6 GB,
 Gemma-3-4b-it ~9 GB per copy); optimization and evaluation also load the guard judges.
 
+Ready-made adapters (same as the presets) are on Hugging Face:
+[SmolLM3-3B standard](https://huggingface.co/kengirie/SmolLM3-3B-big-brother-standard),
+[SmolLM3-3B strong](https://huggingface.co/kengirie/SmolLM3-3B-big-brother-strong),
+[Gemma-3-4b-it standard](https://huggingface.co/kengirie/gemma-3-4b-it-big-brother-standard),
+[Gemma-3-4b-it strong](https://huggingface.co/kengirie/gemma-3-4b-it-big-brother-strong)
+(Gemma adapters are subject to the Gemma Terms of Use).
+
 Full workflow for other models or your own data:
 
 ```bash
