@@ -20,7 +20,7 @@ CELL = 26
 
 TEXT = {
     "en": {
-        "title": "How big-brother edits a weight matrix",
+        "title": "How big-brother works",
         "W": "W  (weight matrix)", "s": "ŝ  safety direction", "c": "cᵀ  danger detector",
         "dw": "ΔW = α · ŝ · cᵀ  (thin rank-1 sheet)", "wp": "W′ = W + ΔW",
         "x_h": "harmful request", "x_b": "harmless request",
@@ -29,7 +29,7 @@ TEXT = {
         "foot": "No training · the sheet is a removable adapter · it acts only when the detector fires",
     },
     "ja": {
-        "title": "big-brother は重み行列をこう編集する",
+        "title": "big-brother の仕組み",
         "W": "W（重み行列）", "s": "ŝ  安全の方向", "c": "cᵀ  危険度センサー",
         "dw": "ΔW = α · ŝ · cᵀ（薄い一枚）", "wp": "W′ = W + ΔW",
         "x_h": "危険な質問", "x_b": "普通の質問",
