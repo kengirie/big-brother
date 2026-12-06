@@ -171,22 +171,28 @@ def frame(f, total, lang):
     out.append(txt(wx + 70, wy + 62 + rise, t["wp"] if merged > 0.5 else t["W"], 20,
                    "#e0a040" if merged > 0.5 else "#b4b9c2", 700, op=a_in))
 
-    # --- vectors s (column, left) and c^T (row, top) ---
-    sx, sy = 120, 150
-    cx0, cy0 = 300, 118
-    if f >= 10 and f < 60 + 2:
+    # --- vectors s (along the sheet's left edge) and c^T (along its top edge), in the sheet's own plane,
+    #     so that cell (i, j) of the sheet is visibly s_i x c_j ---
+    if f >= 10 and f < 62:
         fade = 1 - seg(f, 54, 62)
+        lift_v = 150 * (1 - drop)
+        rev = ease(v_in)
+        kk = int(math.ceil(rev * N))
         out.append(f'<g opacity="{fade:.3f}">')
-        out.append(vector_cells(sx, sy, S, False, "#e0a040", "#b9822a", reveal=ease(v_in)))
-        out.append(txt(sx - 4, sy - 14, t["s"], 17, "#e0a040", 700, op=ease(v_in)))
-        out.append(vector_cells(cx0, cy0, C, True, "#5fb3a8", "#2f6e66", reveal=ease(v_in)))
-        out.append(txt(cx0 + N * 25 + 12, cy0 + 17, t["c"], 17, "#5fb3a8", 700, op=ease(v_in)))
-        # multiplication sweep lines
-        if 0 < mult < 1:
-            row = int(mult * N)
-            yy = sy + row * 25 + 11
-            out.append(f'<line x1="{sx + 24}" y1="{yy}" x2="{MCX - 40}" y2="{MCY - 150 + row * 8}" stroke="#e0a040" '
-                       f'stroke-opacity="0.5" stroke-width="2" stroke-dasharray="4 5"/>')
+        cur = int(mult * N) if 0 < mult < 1 else -1
+        for i in range(kk):
+            v = S[i]
+            hl = ' stroke="#ffffff" stroke-width="2"' if i == cur else ""
+            out.append(f'<polygon points="{cell_poly(i, -1.6, lift_v, inset=2.5)}" fill="{"#e0a040" if v >= 0 else "#b9822a"}" '
+                       f'fill-opacity="{0.35 + 0.65 * clamp(abs(v)):.2f}"{hl}/>')
+        for j in range(kk):
+            v = C[j]
+            out.append(f'<polygon points="{cell_poly(-1.6, j, lift_v, inset=2.5)}" fill="{"#5fb3a8" if v >= 0 else "#2f6e66"}" '
+                       f'fill-opacity="{0.35 + 0.65 * clamp(abs(v)):.2f}"/>')
+        lx, ly = tilt((-1.6 - N / 2) * CELL, (N / 2) * CELL, lift_v)
+        out.append(txt(lx - 30, ly + 30, t["s"], 17, "#e0a040", 700, op=rev))
+        cxl, cyl = tilt((N / 2) * CELL, (-1.6 - N / 2) * CELL, lift_v)
+        out.append(txt(cxl + 14, cyl + 4, t["c"], 17, "#5fb3a8", 700, op=rev))
         out.append("</g>")
 
     # --- thin sheet dW = s c^T, floating above W, then descending ---
