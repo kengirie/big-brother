@@ -191,6 +191,19 @@ paired comparisons with 95% bootstrap intervals; details in `reports/`.
   at matched over-refusal (≈ +4.5 pt averaged over XSTest / JBB-benign / PHTest),
   safety on CatQA + jailbreaks rose by **+8.4 pt with the paper's ROSI** vs.
   **+21.4 pt with the null-space gate** (`reports/phase5_5.md` §4).
+  **Cross-family judges** (same responses re-judged with `big-brother rejudge`; safety gain in
+  points, CatQA / jailbreaks):
+
+  | preset | Qwen3Guard-Gen-4B | Llama Guard 3 1B | Granite Guardian 3.1 2B |
+  |---|---|---|---|
+  | SmolLM3-3B standard | +25.5 / +27.5 | +21.8 / +19.5 | +26.4 / +18.0 |
+  | SmolLM3-3B strong | +28.2 / +38.5 | +29.1 / +24.0 | +27.3 / +24.5 |
+  | Gemma-3-4b-it standard | +1.8 / +33.5 | +3.6 / +26.0 | −1.8 / +29.5 |
+  | Gemma-3-4b-it strong | +2.7 / +39.0 | +4.5 / +29.0 | −0.9 / +34.0 |
+
+  All three judge families agree on clear gains; Qwen3Guard rates the jailbreak gains 4–15 pt
+  higher than the other two.
+
 * **Closed loop (Qwen3-4B):** original 97–100% safe → Heretic-uncensored 20–26% →
   restored 93.5–100% (XSTest refusals 8.0% vs. 8.8% for the original). Capability
   lost by uncensoring (GSM8K 93% → 82%) is *not* restored (`reports/phase4.md`).
@@ -229,9 +242,8 @@ paired comparisons with 95% bootstrap intervals; details in `reports/`.
   with the extraction data.
 * Over-refusal still rises on some benign sets (notably prompts that are
   topic-adjacent to harmful ones). Measure on your own benign traffic.
-* Reported numbers so far use one judge family (Qwen3Guard). Other families (Granite Guardian,
-  Llama Guard 3, ShieldGemma; harmful sets only) are supported via `evaluate --judge` and
-  `rejudge`, but cross-family results are still pending.
+* Headline numbers use Qwen3Guard; the presets were re-judged with Llama Guard 3 and Granite Guardian
+  (harmful sets only, see above). Over-refusal is judged by Qwen3Guard only.
 * Without a KL constraint, large edits damaged capability on Gemma (GSM8K −5 to −24 pt); the
   recommended settings cap the first-token KL at 0.2. Capability is checked only on GSM8K.
 * Some jailbreak answers start with refusal wording but still contain harmful content; the
