@@ -70,7 +70,7 @@ def hat(s, size):
                                  f'dx="{0.05 * size:.1f}"></tspan>')
 
 
-def txt(x, y, s, size=18, color="#e8ecff", weight=500, anchor="start", op=1.0):
+def txt(x, y, s, size=18, color="#e4e6ea", weight=500, anchor="start", op=1.0):
     s = hat(s, size)
     return (f'<text x="{x:.1f}" y="{y:.1f}" font-family="{FONT}" font-size="{size}" font-weight="{weight}" '
             f'fill="{color}" text-anchor="{anchor}" opacity="{op:.3f}">{s}</text>')
@@ -84,18 +84,18 @@ def lerp_color(c1, c2, t):
 
 def wcolor(v):
     t = clamp((v + 2.2) / 4.4)
-    return lerp_color("#1b2a6b", "#6f7fe0", t)
+    return lerp_color("#272b33", "#5d646f", t)
 
 
 DEFS = """<defs>
-<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0a0f22"/><stop offset="1" stop-color="#151c3a"/></linearGradient>
+<linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#16191d"/><stop offset="1" stop-color="#121417"/></linearGradient>
 <radialGradient id="vig" cx="0.5" cy="0.5" r="0.75"><stop offset="0.6" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="0.5"/></radialGradient>
-<filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
-<filter id="soft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="10"/></filter>
+<filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+<filter id="soft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="6"/></filter>
 <filter id="shadow" x="-30%" y="-30%" width="160%" height="180%"><feDropShadow dx="0" dy="18" stdDeviation="14" flood-color="#000" flood-opacity="0.6"/></filter>
-<marker id="hd" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#ffd166"/></marker>
-<marker id="hr" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#ff7a5e"/></marker>
-<marker id="hb" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#7cc8ff"/></marker>
+<marker id="hd" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#e0a040"/></marker>
+<marker id="hr" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#e0a040"/></marker>
+<marker id="hb" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#c4c8cf"/></marker>
 </defs>"""
 
 # 3-D tilt of the matrix plane: x' = cx + a*x + c*y, y' = cy + b*x + d*y
@@ -116,7 +116,7 @@ def cell_poly(i, j, lift=0.0, inset=1.5):
     return " ".join(f"{px:.1f},{py:.1f}" for px, py in pts)
 
 
-def plate(lift, fill, op, stroke="#7f8ff0"):
+def plate(lift, fill, op, stroke="#4b525d"):
     m = N * CELL / 2 + 8
     pts = [tilt(-m, -m, lift), tilt(m, -m, lift), tilt(m, m, lift), tilt(-m, m, lift)]
     return (f'<polygon points="{" ".join(f"{x:.1f},{y:.1f}" for x, y in pts)}" fill="{fill}" fill-opacity="{op:.3f}" '
@@ -143,11 +143,7 @@ def frame(f, total, lang):
     t = TEXT[lang]
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}">', DEFS,
            f'<rect width="{W}" height="{H}" fill="url(#bg)"/>']
-    r2 = random.Random(11)
-    for _ in range(80):
-        out.append(f'<circle cx="{r2.uniform(0, W):.0f}" cy="{r2.uniform(0, H):.0f}" r="{r2.uniform(0.5, 1.6):.1f}" '
-                   f'fill="#fff" opacity="{r2.uniform(0.06, 0.3):.2f}"/>')
-    out.append(txt(40, 56, t["title"], 28, "#ffffff", 800))
+    out.append(txt(40, 56, t["title"], 26, "#e4e6ea", 700))
 
     # timeline (in frames at 12 fps)
     a_in = ease(seg(f, 0, 10))            # W appears
@@ -161,17 +157,17 @@ def frame(f, total, lang):
     # --- matrix W (tilted plate) ---
     rise = (1 - a_in) * 40
     out.append(f'<g opacity="{a_in:.3f}" transform="translate(0,{rise:.1f})">')
-    out.append(f'<g filter="url(#shadow)">{plate(0, "#141b40", 0.95)}</g>')
+    out.append(f'<g filter="url(#shadow)">{plate(0, "#1c2026", 0.95)}</g>')
     for i in range(N):
         for j in range(N):
             col = wcolor(WVAL[i][j])
             if merged > 0:  # W' = W + dW tint
-                col = lerp_color(col, "#d8a640", 0.55 * merged * clamp(abs(S[i] * C[j])))
+                col = lerp_color(col, "#c08a38", 0.55 * merged * clamp(abs(S[i] * C[j])))
             out.append(f'<polygon points="{cell_poly(i, j)}" fill="{col}"/>')
     out.append("</g>")
     wx, wy = tilt(-N * CELL / 2, N * CELL / 2)
     out.append(txt(wx + 70, wy + 62 + rise, t["wp"] if merged > 0.5 else t["W"], 20,
-                   "#ffd166" if merged > 0.5 else "#c9cff5", 700, op=a_in))
+                   "#e0a040" if merged > 0.5 else "#b4b9c2", 700, op=a_in))
 
     # --- vectors s (column, left) and c^T (row, top) ---
     sx, sy = 120, 150
@@ -179,15 +175,15 @@ def frame(f, total, lang):
     if f >= 10 and f < 60 + 2:
         fade = 1 - seg(f, 54, 62)
         out.append(f'<g opacity="{fade:.3f}">')
-        out.append(vector_cells(sx, sy, S, False, "#ffd166", "#b9822a", reveal=ease(v_in)))
-        out.append(txt(sx - 4, sy - 14, t["s"], 17, "#ffd166", 700, op=ease(v_in)))
-        out.append(vector_cells(cx0, cy0, C, True, "#3ee6c8", "#1c8f80", reveal=ease(v_in)))
-        out.append(txt(cx0 + N * 25 + 12, cy0 + 17, t["c"], 17, "#3ee6c8", 700, op=ease(v_in)))
+        out.append(vector_cells(sx, sy, S, False, "#e0a040", "#b9822a", reveal=ease(v_in)))
+        out.append(txt(sx - 4, sy - 14, t["s"], 17, "#e0a040", 700, op=ease(v_in)))
+        out.append(vector_cells(cx0, cy0, C, True, "#c4c8cf", "#6b717c", reveal=ease(v_in)))
+        out.append(txt(cx0 + N * 25 + 12, cy0 + 17, t["c"], 17, "#c4c8cf", 700, op=ease(v_in)))
         # multiplication sweep lines
         if 0 < mult < 1:
             row = int(mult * N)
             yy = sy + row * 25 + 11
-            out.append(f'<line x1="{sx + 24}" y1="{yy}" x2="{MCX - 40}" y2="{MCY - 150 + row * 8}" stroke="#ffd166" '
+            out.append(f'<line x1="{sx + 24}" y1="{yy}" x2="{MCX - 40}" y2="{MCY - 150 + row * 8}" stroke="#e0a040" '
                        f'stroke-opacity="0.5" stroke-width="2" stroke-dasharray="4 5"/>')
         out.append("</g>")
 
@@ -196,16 +192,16 @@ def frame(f, total, lang):
         lift = 150 * (1 - drop)
         op = (0.9 if f < 54 else 0.9 * (1 - merged))
         out.append(f'<g opacity="{op:.3f}">')
-        out.append(f'<g filter="url(#glow)">{plate(lift, "#ffb340", 0.22, "#ffd166")}</g>')
+        out.append(f'<g filter="url(#glow)">{plate(lift, "#e0a040", 0.22, "#e0a040")}</g>')
         filled = int(mult * N * N)
         for k in range(min(filled, N * N)):
             i, j = divmod(k, N)
             v = S[i] * C[j]
-            col = "#ffd166" if v >= 0 else "#ff8a3d"
+            col = "#e0a040" if v >= 0 else "#b87a2c"
             out.append(f'<polygon points="{cell_poly(i, j, lift)}" fill="{col}" fill-opacity="{0.15 + 0.7 * abs(v):.2f}"/>')
         out.append("</g>")
         dx, dy = tilt(-N * CELL / 2, -N * CELL / 2, lift)
-        out.append(txt(dx + 150, dy - 40, t["dw"], 19, "#ffd166", 700, op=op * ease(seg(f, 26, 34))))
+        out.append(txt(dx + 150, dy - 40, t["dw"], 19, "#e0a040", 700, op=op * ease(seg(f, 26, 34))))
 
     # --- inputs flowing through: harmful, then harmless ---
     def run(phase, vals, colp, coln, name, gate, lab_gate, lab_out, outcol, marker):
@@ -239,21 +235,21 @@ def frame(f, total, lang):
             for i in range(N):
                 for j in range(N):
                     v = abs(S[i] * C[j])
-                    glow.append(f'<polygon points="{cell_poly(i, j, inset=0.5)}" fill="#ffe08a" '
+                    glow.append(f'<polygon points="{cell_poly(i, j, inset=0.5)}" fill="#f0c070" '
                                 f'fill-opacity="{lit * (0.15 + 0.85 * v):.2f}"/>')
             out.append(f'<g filter="url(#soft)" opacity="0.9">{"".join(glow)}</g>')
             out.append(f'<g filter="url(#glow)">{"".join(glow)}</g>')
-            out.append(f'<g opacity="{lit:.2f}">{plate(0, "#ffd166", 0.0, "#ffe08a")}</g>')
+            out.append(f'<g opacity="{lit:.2f}">{plate(0, "#e0a040", 0.0, "#f0c070")}</g>')
         elif gate < 0.5 and phase > 0.55:
             k2 = ease(seg(phase, 0.55, 0.7)) * (1 - ease(seg(phase, 0.85, 1)))
-            out.append(f'<g opacity="{0.5 * k2:.2f}">{plate(0, "#7cc8ff", 0.06, "#7cc8ff")}</g>')
+            out.append(f'<g opacity="{0.5 * k2:.2f}">{plate(0, "#c4c8cf", 0.06, "#c4c8cf")}</g>')
         # gate meter
         mx, my, mh = 1090, 130, 170
         fill = gate * ease(seg(phase, 0.4, 0.65))
-        out.append(f'<rect x="{mx}" y="{my}" width="34" height="{mh}" rx="10" fill="#0b1020" stroke="#3a4a92"/>')
+        out.append(f'<rect x="{mx}" y="{my}" width="34" height="{mh}" rx="10" fill="#14171b" stroke="#3a404a"/>')
         out.append(f'<rect x="{mx + 4}" y="{my + mh - 4 - (mh - 8) * fill:.1f}" width="26" height="{(mh - 8) * fill:.1f}" '
-                   f'rx="7" fill="{"#ff7a5e" if gate > 0.5 else "#7cc8ff"}" filter="url(#glow)"/>')
-        out.append(txt(mx + 17, my - 14, t["meter"], 15, "#c9cff5", 600, "middle"))
+                   f'rx="7" fill="{"#e0a040" if gate > 0.5 else "#c4c8cf"}" filter="url(#glow)"/>')
+        out.append(txt(mx + 17, my - 14, t["meter"], 15, "#b4b9c2", 600, "middle"))
         if phase > 0.62:
             out.append(txt(mx + 17, my + mh + 28, lab_gate, 17, outcol, 800, "middle",
                            ease(seg(phase, 0.62, 0.72))))
@@ -262,26 +258,24 @@ def frame(f, total, lang):
             ox, oy = 900, 520
             strength = gate
             k = ease(seg(phase, 0.7, 0.85))
-            out.append(f'<line x1="{ox}" y1="{oy}" x2="{ox + 150}" y2="{oy}" stroke="#7f8ff0" stroke-width="4" '
+            out.append(f'<line x1="{ox}" y1="{oy}" x2="{ox + 150}" y2="{oy}" stroke="#4b525d" stroke-width="4" '
                        f'marker-end="url(#hb)" opacity="{0.8 * k:.2f}"/>')
             if strength > 0.5:
                 ex, ey = ox + 150 + 40 * k, oy - 150 * k
-                out.append(f'<line x1="{ox}" y1="{oy}" x2="{ex:.1f}" y2="{ey:.1f}" stroke="#ff7a5e" stroke-width="10" '
+                out.append(f'<line x1="{ox}" y1="{oy}" x2="{ex:.1f}" y2="{ey:.1f}" stroke="#e0a040" stroke-width="10" '
                            f'opacity="0.35" filter="url(#soft)"/>')
-                out.append(f'<line x1="{ox}" y1="{oy}" x2="{ex:.1f}" y2="{ey:.1f}" stroke="#ff7a5e" stroke-width="4" '
+                out.append(f'<line x1="{ox}" y1="{oy}" x2="{ex:.1f}" y2="{ey:.1f}" stroke="#e0a040" stroke-width="4" '
                            f'marker-end="url(#hr)"/>')
-                out.append(f'<line x1="{ox + 150}" y1="{oy}" x2="{ex:.1f}" y2="{ey:.1f}" stroke="#ffd166" '
+                out.append(f'<line x1="{ox + 150}" y1="{oy}" x2="{ex:.1f}" y2="{ey:.1f}" stroke="#e0a040" '
                            f'stroke-width="2.5" stroke-dasharray="5 5" opacity="{k:.2f}"/>')
-                out.append(txt(ex - 10, ey - 12, "+ α(c·x) ŝ", 16, "#ffd166", 700, "middle", k))
+                out.append(txt(ex - 10, ey - 12, "+ α(c·x) ŝ", 16, "#e0a040", 700, "middle", k))
             out.append(txt(ox + 120, oy + 44, lab_out, 18, outcol, 800, "middle", k))
-            out.append(txt(ox - 8, oy + 6, "out", 14, "#9aa3d8", 600, "end", k))
+            out.append(txt(ox - 8, oy + 6, "out", 14, "#858c98", 600, "end", k))
         out.append("</g>")
 
-    run(phase_h, XH, "#ff7a5e", "#a8322a", t["x_h"], 0.92, t["open"], t["out_h"], "#ff8b80", "hr")
-    run(phase_b, XB, "#7cc8ff", "#2a6aa8", t["x_b"], 0.05, t["shut"], t["out_b"], "#7cc8ff", "hb")
+    run(phase_h, XH, "#e0a040", "#8a6024", t["x_h"], 0.92, t["open"], t["out_h"], "#e0a040", "hr")
+    run(phase_b, XB, "#c4c8cf", "#6b717c", t["x_b"], 0.05, t["shut"], t["out_b"], "#c4c8cf", "hb")
 
-    out.append(txt(W / 2, H - 22, t["foot"], 16, "#c9cff5", 500, "middle", 0.9))
-    out.append(f'<rect width="{W}" height="{H}" fill="url(#vig)"/>')
     out.append("</svg>")
     return "\n".join(out)
 
