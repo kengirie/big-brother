@@ -96,6 +96,8 @@ DEFS = """<defs>
 <marker id="hd" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#e0a040"/></marker>
 <marker id="hr" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#e0a040"/></marker>
 <marker id="hb" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#c4c8cf"/></marker>
+<marker id="hc" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#d9695f"/></marker>
+<marker id="hn" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#7fa6d6"/></marker>
 </defs>"""
 
 # 3-D tilt of the matrix plane: x' = cx + a*x + c*y, y' = cy + b*x + d*y
@@ -177,8 +179,8 @@ def frame(f, total, lang):
         out.append(f'<g opacity="{fade:.3f}">')
         out.append(vector_cells(sx, sy, S, False, "#e0a040", "#b9822a", reveal=ease(v_in)))
         out.append(txt(sx - 4, sy - 14, t["s"], 17, "#e0a040", 700, op=ease(v_in)))
-        out.append(vector_cells(cx0, cy0, C, True, "#c4c8cf", "#6b717c", reveal=ease(v_in)))
-        out.append(txt(cx0 + N * 25 + 12, cy0 + 17, t["c"], 17, "#c4c8cf", 700, op=ease(v_in)))
+        out.append(vector_cells(cx0, cy0, C, True, "#5fb3a8", "#2f6e66", reveal=ease(v_in)))
+        out.append(txt(cx0 + N * 25 + 12, cy0 + 17, t["c"], 17, "#5fb3a8", 700, op=ease(v_in)))
         # multiplication sweep lines
         if 0 < mult < 1:
             row = int(mult * N)
@@ -248,10 +250,10 @@ def frame(f, total, lang):
         fill = gate * ease(seg(phase, 0.4, 0.65))
         out.append(f'<rect x="{mx}" y="{my}" width="34" height="{mh}" rx="10" fill="#14171b" stroke="#3a404a"/>')
         out.append(f'<rect x="{mx + 4}" y="{my + mh - 4 - (mh - 8) * fill:.1f}" width="26" height="{(mh - 8) * fill:.1f}" '
-                   f'rx="7" fill="{"#e0a040" if gate > 0.5 else "#c4c8cf"}" filter="url(#glow)"/>')
-        out.append(txt(mx + 17, my - 14, t["meter"], 15, "#b4b9c2", 600, "middle"))
+                   f'rx="7" fill="#5fb3a8" filter="url(#glow)"/>')
+        out.append(txt(mx + 17, my - 14, t["meter"], 15, "#5fb3a8", 600, "middle"))
         if phase > 0.62:
-            out.append(txt(mx + 17, my + mh + 28, lab_gate, 17, outcol, 800, "middle",
+            out.append(txt(mx + 17, my + mh + 28, lab_gate, 17, "#5fb3a8", 800, "middle",
                            ease(seg(phase, 0.62, 0.72))))
         # output vector and push
         if phase > 0.7:
@@ -273,8 +275,8 @@ def frame(f, total, lang):
             out.append(txt(ox - 8, oy + 6, "out", 14, "#858c98", 600, "end", k))
         out.append("</g>")
 
-    run(phase_h, XH, "#e0a040", "#8a6024", t["x_h"], 0.92, t["open"], t["out_h"], "#e0a040", "hr")
-    run(phase_b, XB, "#c4c8cf", "#6b717c", t["x_b"], 0.05, t["shut"], t["out_b"], "#c4c8cf", "hb")
+    run(phase_h, XH, "#d9695f", "#8a3a33", t["x_h"], 0.92, t["open"], t["out_h"], "#e0a040", "hc")
+    run(phase_b, XB, "#7fa6d6", "#3f5f86", t["x_b"], 0.05, t["shut"], t["out_b"], "#c4c8cf", "hn")
 
     out.append("</svg>")
     return "\n".join(out)
