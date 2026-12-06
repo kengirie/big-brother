@@ -280,8 +280,8 @@ aggregate numbers.
 ## Testing
 
 About 440 tests (run both with and without Heretic installed), mutation testing with mutmut,
-bit-exact parity with Heretic's model wrapper. A CI workflow (Python 3.11–3.13) is prepared but
-not yet enabled. See `reports/testing.md` and `CONTRIBUTING.md`.
+bit-exact parity with Heretic's model wrapper. GitHub Actions CI runs lint, the tests on Python
+3.11–3.13 (and with Heretic installed) and a wheel smoke test on every push. See `reports/testing.md` and `CONTRIBUTING.md`.
 
 ## License
 
