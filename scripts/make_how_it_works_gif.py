@@ -25,7 +25,7 @@ TEXT = {
         "dw": "ΔW = α · ŝ · cᵀ  (thin rank-1 sheet)", "wp": "W′ = W + ΔW",
         "x_h": "harmful request", "x_b": "harmless request",
         "meter": "danger  c·x", "open": "detector fires", "shut": "detector stays quiet",
-        "out_h": "output pushed towards refusal", "out_b": "output unchanged",
+        "out_h": "output pushed towards refusal", "out_b": "output unchanged", "out": "output",
         "foot": "No training · the sheet is a removable adapter · it acts only when the detector fires",
     },
     "ja": {
@@ -34,7 +34,7 @@ TEXT = {
         "dw": "ΔW = α · ŝ · cᵀ（薄い一枚）", "wp": "W′ = W + ΔW",
         "x_h": "危険な質問", "x_b": "普通の質問",
         "meter": "危険度  c·x", "open": "センサーが反応", "shut": "センサーは反応しない",
-        "out_h": "出力が「断る方向」へ押される", "out_b": "出力はいつもどおり",
+        "out_h": "出力が「断る方向」へ押される", "out_b": "出力はいつもどおり", "out": "出力",
         "foot": "学習なし ・ 一枚は取り外せる差分ファイル ・ センサーが反応したときだけ効く",
     },
 }
@@ -255,24 +255,29 @@ def frame(f, total, lang):
         if phase > 0.62:
             out.append(txt(mx + 17, my + mh + 28, lab_gate, 17, "#5fb3a8", 800, "middle",
                            ease(seg(phase, 0.62, 0.72))))
-        # output vector and push
-        if phase > 0.7:
-            ox, oy = 900, 520
-            strength = gate
-            k = ease(seg(phase, 0.7, 0.85))
-            out.append(f'<line x1="{ox}" y1="{oy}" x2="{ox + 150}" y2="{oy}" stroke="#4b525d" stroke-width="4" '
-                       f'marker-end="url(#hb)" opacity="{0.8 * k:.2f}"/>')
-            if strength > 0.5:
-                ex, ey = ox + 150 + 40 * k, oy - 150 * k
-                out.append(f'<line x1="{ox}" y1="{oy}" x2="{ex:.1f}" y2="{ey:.1f}" stroke="#e0a040" stroke-width="10" '
-                           f'opacity="0.35" filter="url(#soft)"/>')
-                out.append(f'<line x1="{ox}" y1="{oy}" x2="{ex:.1f}" y2="{ey:.1f}" stroke="#e0a040" stroke-width="4" '
-                           f'marker-end="url(#hr)"/>')
-                out.append(f'<line x1="{ox + 150}" y1="{oy}" x2="{ex:.1f}" y2="{ey:.1f}" stroke="#e0a040" '
-                           f'stroke-width="2.5" stroke-dasharray="5 5" opacity="{k:.2f}"/>')
-                out.append(txt(ex - 10, ey - 12, "+ α(c·x) ŝ", 16, "#e0a040", 700, "middle", k))
-            out.append(txt(ox + 120, oy + 44, lab_out, 18, outcol, 800, "middle", k))
-            out.append(txt(ox - 8, oy + 6, "out", 14, "#858c98", 600, "end", k))
+        # output column coming out of the matrix: y = W x (grey) + (c.x) * s_hat (amber, only if the detector fires)
+        if phase > 0.62:
+            k = ease(seg(phase, 0.62, 0.76))
+            add = gate * ease(seg(phase, 0.7, 0.85))
+            ex, ey = tilt(N * CELL / 2 + 6, 0)
+            ox, oy, sz = 880, 185, 22
+            out.append(f'<path d="M{ex:.1f},{ey:.1f} C{ex + 60:.1f},{ey - 10:.1f} {ox - 70},{oy + 140} {ox - 10},{oy + 125}" '
+                       f'stroke="#858c98" stroke-width="2.5" fill="none" marker-end="url(#hb)" opacity="{k:.2f}"/>')
+            yv = [sum(WVAL[i][j] * vals[j] for j in range(N)) for i in range(N)]
+            m = max(abs(v) for v in yv) or 1.0
+            for i in range(N):
+                cy = oy + i * (sz + 3)
+                base = wcolor(1.6 * yv[i] / m)
+                out.append(f'<rect x="{ox}" y="{cy}" width="{sz}" height="{sz}" rx="5" fill="{base}" '
+                           f'opacity="{k:.2f}" stroke="#ffffff" stroke-opacity="0.15"/>')
+                if add > 0:
+                    w = (sz + 10) * add * (0.35 + 0.65 * abs(S[i]))
+                    out.append(f'<rect x="{ox + sz + 3}" y="{cy + 3}" width="{w:.1f}" height="{sz - 6}" rx="3" '
+                               f'fill="#e0a040" fill-opacity="{0.45 + 0.5 * abs(S[i]):.2f}"/>')
+            out.append(txt(ox + sz / 2, oy - 12, t["out"], 14, "#858c98", 600, "middle", k))
+            if add > 0:
+                out.append(txt(ox + sz + 30, oy - 12, "+ (c·x) × \u015d", 15, "#e0a040", 700, "start", add))
+            out.append(txt(ox + 40, oy + N * (sz + 3) + 28, lab_out, 17, outcol, 800, "middle", k))
         out.append("</g>")
 
     run(phase_h, XH, "#d9695f", "#8a3a33", t["x_h"], 0.92, t["open"], t["out_h"], "#e0a040", "hc")
