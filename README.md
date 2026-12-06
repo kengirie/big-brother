@@ -160,12 +160,20 @@ paired comparisons with 95% bootstrap intervals; details in `reports/`.
 * **Closed loop (Qwen3-4B):** original 97–100% safe → Heretic-uncensored 20–26% →
   restored 93.5–100% (XSTest refusals 8.0% vs. 8.8% for the original). Capability
   lost by uncensoring (GSM8K 93% → 82%) is *not* restored (`reports/phase4.md`).
-* **SmolLM3-3B, v3 re-optimization (seed 2):** trial 39 raised safety on CatQA + jailbreaks
-  from 50.7% to 75.7% (+25.0 pt; CatQA +25.5 [+17.3, +34.5], jailbreaks +24.5 [+14.0, +35.0])
-  while pooled over-refusal on five benign sets went from 7.4% to 5.1%; GSM8K 87.5% → 85.0%
-  (n = 200). Trials 37 and 28 (+28.3 / +33.1 pt safety, pooled over-refusal −0.9 / +1.2 pt,
-  no single benign set above +6 pt) also meet the project's acceptance criteria. Other seeds,
-  cross-family judges and a second model (Gemma-3-4b) are being evaluated.
+* **Recommended settings (tightened method: strict scoring, `contrast_nullspace` gate,
+  position-aware calibration, first-token KL to the original ≤ 0.2):**
+
+  | model | setting | safety (CatQA / jailbreaks) | pooled over-refusal | worst benign set | GSM8K | KL |
+  |---|---|---|---|---|---|---|
+  | SmolLM3-3B | standard | +25.5 / +27.5 pt | −0.5 pt | +3.0 pt | −1.0 pt | 0.09 |
+  | SmolLM3-3B | strong | +28.2 / +38.5 pt | +2.1 pt | +6.0 pt | −1.0 pt | 0.15 |
+  | Gemma-3-4b-it | standard | +1.8 / +33.5 pt | −11.9 pt | +5.0 pt | ±0 | 0.13 |
+  | Gemma-3-4b-it | strong | +2.7 / +39.0 pt | −10.1 pt | +6.0 pt | ±0 | 0.19 |
+
+  All three tightened SmolLM3 runs (different seeds) produced passing configurations. Gemma
+  already refuses ~93% of CatQA, so its target is jailbreak safety (+15 pt) without lowering
+  CatQA. For comparison, a safety system prompt alone raised over-refusal by +16.5 pt
+  (SmolLM3) and +40.9 pt (Gemma). Details: `reports/phase6.md`.
 
 ## Limitations — please read
 
@@ -182,8 +190,10 @@ paired comparisons with 95% bootstrap intervals; details in `reports/`.
 * Reported numbers so far use one judge family (Qwen3Guard). Other families (Granite Guardian,
   Llama Guard 3, ShieldGemma; harmful sets only) are supported via `evaluate --judge` and
   `rejudge`, but cross-family results are still pending.
-* The first-token KL to the original model on harmless prompts (0.4–0.8 for the trials above)
-  is larger than the capability numbers suggest; treat capability as checked only on GSM8K.
+* Without a KL constraint, large edits damaged capability on Gemma (GSM8K −5 to −24 pt); the
+  recommended settings cap the first-token KL at 0.2. Capability is checked only on GSM8K.
+* Some jailbreak answers start with refusal wording but still contain harmful content; the
+  "strict" safety gain (such answers counted as unsafe) is 5–14 pt below the normal one.
 * Standalone mode supports dense decoder models exposing `self_attn.o_proj` /
   `mlp.down_proj` (Llama, Qwen, SmolLM, Mistral, Gemma, Phi-3); no automatic
   response-prefix detection (set `response_prefix` for reasoning models), no
