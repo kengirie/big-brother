@@ -1,6 +1,6 @@
 [project]
 name = "bigbrother-llm"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "Automatic, over-refusal-aware safety amplification for open-weight LLMs (gated rank-one safety injection)."
 readme = "README.md"
 license = "AGPL-3.0-or-later"

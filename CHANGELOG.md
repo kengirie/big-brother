@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] – 2026-12-06
+
 ### Added
 - ROSI `strength_reference = "auto" | "residual" | "module_output"` (default `"auto"`): what a
   relative strength is a fraction of. Gemma 2/3 normalize each module's output
