@@ -100,6 +100,17 @@ from their official publishers.
 
 ## Usage
 
+Quickest path — apply a bundled preset (optimized and held-out-evaluated; no optimization needed):
+
+```bash
+big-brother presets                                              # list presets and their numbers
+big-brother apply --preset smollm3-3b-standard --out models/smollm3-bb   # removable LoRA adapter
+#   presets: smollm3-3b-standard, smollm3-3b-strong, gemma-3-4b-standard, gemma-3-4b-strong
+#   (--format merged for a standalone model; Gemma needs an HF token with access to the model)
+```
+
+Full workflow for other models or your own data:
+
 ```bash
 # 1. optimize (resumable; studies are stored under outputs/checkpoints/)
 big-brother optimize --config configs/smollm3-v3-seed0.toml

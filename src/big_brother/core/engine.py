@@ -485,9 +485,10 @@ def _relpath(p) -> str:
         return Path(p).name
 
 
-def export(config: str | Path, study_file: str | Path, trial_index: int, out_dir: str | Path, *,
+def export(config: str | Path, study_file: str | Path | None, trial_index: int | None, out_dir: str | Path, *,
            fmt: str = "merged", verify: bool = True, tolerance: float = 1e-3,
-           allow_config_mismatch: bool = False, max_shard_size: str = "2GB") -> Path:
+           allow_config_mismatch: bool = False, max_shard_size: str = "2GB",
+           preset: dict | None = None) -> Path:
     """Apply one trial's parameters and save it, then reload the saved files and verify them.
 
     fmt="merged":  a standalone model (edit merged into the weights, safetensors) + tokenizer.
@@ -514,15 +515,24 @@ def export(config: str | Path, study_file: str | Path, trial_index: int, out_dir
         raise ValueError("the config has no [[modifiers]] entry")
     ref = settings.modifiers[0]
     mcls = load_plugin(ref.plugin, Modifier)
-    study = open_study(Path(study_file))
-    trial = next((t for t in study.trials if t.user_attrs.get("index") == int(trial_index)), None)
-    if trial is None:
-        raise ValueError(f"trial index {trial_index} not found in {study_file}")
-    if trial.state != optuna.trial.TrialState.COMPLETE:
-        raise ValueError(f"trial {trial_index} is {trial.state.name}, not COMPLETE")
-    mismatch = study_config_differences(study, settings, mcls, ref.instance_name)
+    if preset is not None:  # a bundled preset: parameters stored with the package instead of a study
+        from types import SimpleNamespace
+
+        trial = SimpleNamespace(values=preset.get("values"), user_attrs={
+            "parameters": preset["parameters"], "scores": preset.get("scores")})
+        study_file, trial_index = f"preset:{preset['name']}", preset.get("trial_index", 0)
+        mismatch = []
+        stored_hashes = preset.get("data_sha256") or {}
+    else:
+        study = open_study(Path(study_file))
+        trial = next((t for t in study.trials if t.user_attrs.get("index") == int(trial_index)), None)
+        if trial is None:
+            raise ValueError(f"trial index {trial_index} not found in {study_file}")
+        if trial.state != optuna.trial.TrialState.COMPLETE:
+            raise ValueError(f"trial {trial_index} is {trial.state.name}, not COMPLETE")
+        mismatch = study_config_differences(study, settings, mcls, ref.instance_name)
+        stored_hashes = study.user_attrs.get("data_sha256") or {}
     data_hashes = _modifier_data_hashes(settings)
-    stored_hashes = study.user_attrs.get("data_sha256") or {}
     mismatch += [f"data:{k}" for k, h in data_hashes.items() if k in stored_hashes and stored_hashes[k] != h]
     if mismatch and not allow_config_mismatch:
         raise ValueError(f"the config or data differ from the study's ({', '.join(mismatch)}); the exported edit "
@@ -565,7 +575,8 @@ def export(config: str | Path, study_file: str | Path, trial_index: int, out_dir
     provenance = {
         "status": "unverified" if verify else "not verified (--no-verify)",
         "format": fmt, "config": _relpath(config), "config_text": Path(config).read_text(encoding="utf-8"),
-        "study": _relpath(study_file), "trial_index": int(trial_index),
+        "study": study_file if str(study_file).startswith("preset:") else _relpath(study_file),
+        "trial_index": int(trial_index),
         "values": trial.values, "parameters": trial.user_attrs["parameters"],
         "scores": trial.user_attrs.get("scores"), "base_model": settings.model if not Path(settings.model).exists()
         else _relpath(settings.model), "base_commit": settings.model_commit, "dtype": used_dtype,

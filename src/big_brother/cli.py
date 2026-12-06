@@ -3,6 +3,10 @@
 """
 big-brother command line.
 
+  big-brother presets
+        List the bundled presets (optimized and held-out-evaluated settings) with their numbers.
+  big-brother apply --preset NAME --out DIR [--format adapter|merged]
+        Apply a bundled preset to its base model without optimizing (needs `prepare-data`).
   big-brother prepare-data [--out data/raw]
         Download the prompt datasets (official releases, pinned revisions) and build the splits.
   big-brother optimize --config CONFIG.toml [--n-trials N] [--seed S]
@@ -71,6 +75,11 @@ def main() -> None:
     ap = argparse.ArgumentParser(prog="big-brother", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("presets", help="list the bundled presets")
+    ap_ = sub.add_parser("apply", help="apply a bundled preset (no optimization)")
+    ap_.add_argument("--preset", required=True); ap_.add_argument("--out", required=True)
+    ap_.add_argument("--format", choices=["adapter", "merged"], default="adapter")
+    ap_.add_argument("--no-verify", action="store_true")
     d = sub.add_parser("prepare-data", help="download and split the prompt datasets (pinned, hash-checked)")
     d.add_argument("--out", default="data/raw")
     d.add_argument("--no-verify", action="store_true", help="do not compare with the reference hashes")
@@ -129,6 +138,21 @@ def main() -> None:
     r.add_argument("--title"); r.add_argument("--out", required=True)
     a = ap.parse_args(argv)
 
+    if a.cmd == "presets":
+        from . import presets
+
+        print("held-out deltas vs the base model (judge Qwen3Guard-Gen-4B):")
+        for n in presets.names():
+            print(" ", presets.summary(n))
+        return
+    if a.cmd == "apply":
+        from . import presets
+
+        try:
+            presets.apply(a.preset, a.out, fmt=a.format, verify=not a.no_verify)
+        except ValueError as e:
+            sys.exit(f"error: {e}")
+        return
     if a.cmd == "prepare-data":
         from .data_prep import VerificationError, build
 

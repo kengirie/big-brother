@@ -88,6 +88,17 @@ big-brother prepare-data       # 公式の配布元から、版を固定して�
 
 ## 使い方
 
+いちばん手早い方法：同梱のおすすめ設定（プリセット）を当てます。最適化は不要です（最適化済みで、評価用データでの成績もわかっています）。
+
+```bash
+big-brother presets                                              # おすすめ設定の一覧と成績
+big-brother apply --preset smollm3-3b-standard --out models/smollm3-bb   # 外せる差分ファイルとして保存
+#   おすすめ設定：smollm3-3b-standard / smollm3-3b-strong / gemma-3-4b-standard / gemma-3-4b-strong
+#   （--format merged で単独のモデルとして保存。Gemma は Hugging Face で利用規約に同意したトークンが必要）
+```
+
+ほかのモデルや自分のデータで使うときの全手順：
+
 ```bash
 # 1. 最適化（途中から再開できます。study は outputs/checkpoints/ に保存されます）
 big-brother optimize --config configs/smollm3-v3-seed0.toml

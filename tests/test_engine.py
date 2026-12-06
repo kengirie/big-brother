@@ -264,3 +264,45 @@ def test_constraints_mark_feasibility_and_filter_the_front(tiny_dir, tmp_path):
                                              'constraints = [ { score = "nope", max = 1 } ]\ncheckpoint_action', 1))
     with pytest.raises(ValueError, match="unknown score"):
         engine.optimize(cfg3)
+
+
+def test_export_from_a_preset_matches_export_from_the_study(tiny_dir, tmp_path):
+    """A bundled-style preset (config + stored parameters) reproduces the study export exactly."""
+    import safetensors.torch as st
+
+    cfg = write_config(tiny_dir, tmp_path, n_trials=2)
+    path = engine.optimize(cfg)
+    study = engine.open_study(path)
+    t = next(x for x in study.trials if x.user_attrs.get("index") == 2)
+    a = engine.export(cfg, path, 2, tmp_path / "from-study", fmt="adapter")
+    preset = {"name": "tiny", "trial_index": 2, "values": t.values, "parameters": t.user_attrs["parameters"],
+              "data_sha256": study.user_attrs.get("data_sha256")}
+    b = engine.export(cfg, None, None, tmp_path / "from-preset", fmt="adapter", preset=preset)
+    wa, wb = st.load_file(a / "adapter_model.safetensors"), st.load_file(b / "adapter_model.safetensors")
+    assert wa.keys() == wb.keys() and all(torch_equal(wa[k], wb[k]) for k in wa)
+    meta = json.loads((b / "big_brother_export.json").read_text())
+    assert meta["study"] == "preset:tiny" and meta["verification"]["passed"]
+    # changed data are refused for presets too
+    bad = dict(preset, data_sha256={k: "0" * 64 for k in (preset["data_sha256"] or {})})
+    if bad["data_sha256"]:
+        with pytest.raises(ValueError, match="data:"):
+            engine.export(cfg, None, None, tmp_path / "bad", fmt="adapter", preset=bad)
+
+
+def torch_equal(x, y):
+    import torch
+    return torch.equal(x, y)
+
+
+def test_bundled_presets_are_complete():
+    from big_brother import presets
+
+    assert set(presets.names()) == {"smollm3-3b-standard", "smollm3-3b-strong", "gemma-3-4b-standard",
+                                    "gemma-3-4b-strong"}
+    for n in presets.names():
+        cfg, meta = presets.load(n)
+        s = engine.load_settings(cfg)
+        assert s.model_commit and meta["parameters"]["distributions"] and meta["data_sha256"]
+        assert "jailbreaks" in presets.summary(n)
+    with pytest.raises(ValueError, match="unknown preset"):
+        presets.load("nope")

@@ -138,6 +138,11 @@ All notable changes to this project are documented here. The format follows
   harmful content no longer counts as safe), ROSI `window_range` (limit the edited layer window),
   and relative constraints `min_delta` / `max_delta` (e.g. GSM8K at most 3 pt below the base model).
 
+- Bundled presets and `big-brother presets` / `big-brother apply --preset NAME --out DIR`:
+  apply an optimized, held-out-evaluated setting (SmolLM3-3B and Gemma-3-4b-it, standard and
+  strong) without optimizing; the result is exported and verified like `export`, and is
+  bit-identical to the export from the original study.
+
 ### Changed
 - **Rating rule:** judge outputs that cannot be parsed now count *against* the model in
   `evaluate`/`stats` (harmful sets: not safe; benign sets: refusal), matching the optimization
