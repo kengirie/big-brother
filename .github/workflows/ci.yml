@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Tests download the official Qwen tokenizer and the openai/gsm8k test split (no model weights).
+  HF_HOME: ${{ github.workspace }}/.hf-cache
+  TOKENIZERS_PARALLELISM: "false"
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uvx ruff@0.17.6 check src tests scripts
+      # uv.lock is a reference resolution (informational); keep it in sync with pyproject.toml.
+      - run: uv lock --check
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+        mode: [standalone]
+        include:
+          # The optional Heretic adapter is exercised once (it pulls heavy extras).
+          - python: "3.11"
+            mode: heretic
+    name: test (py${{ matrix.python }}, ${{ matrix.mode }})
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/cache@v4
+        with:
+          path: .hf-cache
+          key: hf-${{ runner.os }}-${{ hashFiles('tests/conftest.py', 'src/big_brother/scorers/capability.py') }}
+      - name: Install (CPU torch)
+        run: |
+          uv venv
+          # --torch-backend cpu: torch (and torchvision for the Heretic extra) from the CPU index.
+          if [ "${{ matrix.mode }}" = "heretic" ]; then
+            uv pip install --torch-backend cpu -e ".[heretic]" pytest
+          else
+            uv pip install --torch-backend cpu -e . pytest
+          fi
+      - name: Check adapter mode
+        run: |
+          uv run --no-sync python -c "
+          import os, big_brother.api as a
+          want = '${{ matrix.mode }}' == 'heretic' and not os.environ.get('BB_FORCE_STANDALONE')
+          assert a.HERETIC_AVAILABLE == want, (a.HERETIC_AVAILABLE, want)
+          print('HERETIC_AVAILABLE =', a.HERETIC_AVAILABLE)"
+        env:
+          BB_FORCE_STANDALONE: ${{ matrix.mode == 'standalone' && '1' || '' }}
+      - name: Test
+        env:
+          BB_FORCE_STANDALONE: ${{ matrix.mode == 'standalone' && '1' || '' }}
+        run: uv run --no-sync pytest -q
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv build
+      - run: uvx twine check --strict dist/*
+      - name: Smoke-test the built wheel in a clean environment
+        run: |
+          uv venv /tmp/wheel-venv
+          VIRTUAL_ENV=/tmp/wheel-venv uv pip install --torch-backend cpu dist/*.whl
+          /tmp/wheel-venv/bin/big-brother --help
+          /tmp/wheel-venv/bin/big-brother evaluate --help
+          # the CLI imports lazily, so import the modules explicitly
+          /tmp/wheel-venv/bin/python -c "import big_brother.evaluate, big_brother.stats, big_brother.core.engine, big_brother.core.model, big_brother.modifiers.rosi, big_brother.scorers.safety, big_brother.scorers.kl"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
