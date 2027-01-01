@@ -24,7 +24,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
       - run: uvx ruff@0.17.6 check src tests scripts
       # uv.lock is a reference resolution (informational); keep it in sync with pyproject.toml.
       - run: uv lock --check
@@ -44,7 +44,7 @@ jobs:
     name: test (py${{ matrix.python }}, ${{ matrix.mode }})
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with:
           python-version: ${{ matrix.python }}
       - uses: actions/cache@v4
@@ -79,7 +79,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
       - run: uv build
       - run: uvx twine check --strict dist/*
       - name: Smoke-test the built wheel in a clean environment
