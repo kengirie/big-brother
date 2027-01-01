@@ -91,7 +91,7 @@ jobs:
           # the CLI imports lazily, so import the modules explicitly
           /tmp/wheel-venv/bin/python -c "import big_brother.evaluate, big_brother.stats, big_brother.core.engine, big_brother.core.model, big_brother.modifiers.rosi, big_brother.scorers.safety, big_brother.scorers.kl"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist
           path: dist/
