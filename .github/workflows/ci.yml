@@ -47,7 +47,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: ${{ matrix.python }}
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: .hf-cache
           key: hf-${{ runner.os }}-${{ hashFiles('tests/conftest.py', 'src/big_brother/scorers/capability.py') }}
